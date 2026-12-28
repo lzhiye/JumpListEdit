@@ -23,6 +23,9 @@ pub struct Settings {
     /// where the two path columns share the leftover width. Written once
     /// the user drags a column boundary in the table header.
     pub col_widths: [f32; 6],
+    /// Last window rect [outer_x, outer_y, inner_w, inner_h]; all zeros
+    /// (default) means never saved, keep the stock layout.
+    pub win_rect: [f32; 4],
 }
 
 impl Default for Settings {
@@ -32,6 +35,7 @@ impl Default for Settings {
             theme: ThemePref::System,
             hide_empty: true,
             col_widths: [0.0; 6],
+            win_rect: [0.0; 4],
         }
     }
 }
@@ -108,6 +112,12 @@ pub fn load() -> Settings {
                     s.col_widths = [vals[0], vals[1], vals[2], vals[3], vals[4], vals[5]];
                 }
             }
+            ("win_rect", v) => {
+                let vals: Vec<f32> = v.split(',').filter_map(|p| p.trim().parse().ok()).collect();
+                if vals.len() == 4 {
+                    s.win_rect = [vals[0], vals[1], vals[2], vals[3]];
+                }
+            }
             _ => {}
         }
     }
@@ -120,11 +130,12 @@ pub fn save(s: &Settings) {
         let _ = std::fs::create_dir_all(dir);
     }
     let text = format!(
-        "[general]\nlang = {}\ntheme = {}\nhide_empty = {}\ncol_widths = {}\n",
+        "[general]\nlang = {}\ntheme = {}\nhide_empty = {}\ncol_widths = {}\nwin_rect = {}\n",
         lang_str(s.lang),
         theme_str(s.theme),
         if s.hide_empty { 1 } else { 0 },
-        s.col_widths.iter().map(|w| w.to_string()).collect::<Vec<_>>().join(",")
+        s.col_widths.iter().map(|w| w.to_string()).collect::<Vec<_>>().join(","),
+        s.win_rect.iter().map(|w| w.to_string()).collect::<Vec<_>>().join(",")
     );
     let _ = std::fs::write(path, text);
 }

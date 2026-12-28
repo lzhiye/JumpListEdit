@@ -915,6 +915,8 @@ struct App {
     /// Index of the column boundary currently being dragged to resize
     /// (the column to the left of the boundary); None when idle.
     resizing_col: Option<usize>,
+    /// Last persisted window rect [outer_x, outer_y, inner_w, inner_h].
+    last_win_rect: Option<[f32; 4]>,
     fonts_loaded: bool,
     // --- new in the menu/toolbar/i18n revision ---
     settings: settings::Settings,
@@ -949,6 +951,7 @@ impl App {
             edit: None,
             batch: None,
         resizing_col: None,
+        last_win_rect: None,
             fonts_loaded: false,
             settings,
             t,
@@ -2013,6 +2016,41 @@ fn truncate_est(s: &str, max_w: f32, font_size: f32) -> String {
     out
 }
 
+/// Remember the window's position and size so the next launch restores
+/// them. Saved only while the window is in a normal (not maximized /
+/// minimized / fullscreen) state. The stored position is the outer frame
+/// corner and the size the inner content size, so restoring via
+/// with_position plus with_inner_size reproduces the user layout.
+fn persist_window_rect(app: &mut App, ctx: &egui::Context) {
+    let cur = ctx.input(|i| {
+        let v = i.viewport();
+        let normal = v.maximized.map(|m| !m).unwrap_or(true)
+            && v.minimized.map(|m| !m).unwrap_or(true)
+            && v.fullscreen.map(|f| !f).unwrap_or(true);
+        match (v.outer_rect, v.inner_rect) {
+            (Some(o), Some(inner)) if normal => {
+                Some([o.min.x, o.min.y, inner.width(), inner.height()])
+            }
+            _ => None,
+        }
+    });
+    let Some(cur) = cur else {
+        return;
+    };
+    let changed = app.last_win_rect.map_or(true, |p| {
+        (cur[0] - p[0]).abs() > 1.0
+            || (cur[1] - p[1]).abs() > 1.0
+            || (cur[2] - p[2]).abs() > 1.0
+            || (cur[3] - p[3]).abs() > 1.0
+    });
+    if changed {
+        app.last_win_rect = Some(cur);
+        let mut s = app.settings;
+        s.win_rect = cur;
+        settings::save(&s);
+    }
+}
+
 fn load_chinese_font(ctx: &egui::Context) {
     for path in ["C:/Windows/Fonts/simhei.ttf", "C:/Windows/Fonts/msyh.ttc"] {
         if let Ok(bytes) = std::fs::read(path) {
@@ -2044,6 +2082,9 @@ impl eframe::App for App {
             load_chinese_font(ui.ctx());
         }
         self.apply_theme(ui.ctx());
+
+        // Remember window position/size so the next launch restores them.
+        persist_window_rect(self, ui.ctx());
 
         // eframe only paints frames in response to input, so while a
         // background check is running and the user sits still the window
@@ -2117,6 +2158,8 @@ impl eframe::App for App {
         let cur_theme = self.settings.theme;
         let cur_lang = self.settings.lang;
         let checking = self.checking_invalid || self.validity_pending;
+        // The volume-identity repair only makes sense when grey rows exist.
+        let has_mismatch = !self.mismatch_rows.is_empty();
 
         // menu bar (first panel added = outermost, sits above the toolbar)
         egui::Panel::top("menu_bar").show(ui, |ui| {
@@ -2176,7 +2219,7 @@ impl eframe::App for App {
                             self.open_batch_fix();
                         }
                     });
-                    ui.add_enabled_ui(has_file, |ui| {
+                    ui.add_enabled_ui(has_mismatch, |ui| {
                         if ui.button(t.fix_volume_identity).clicked() {
                             ui.close();
                             self.fix_volume_identities();
@@ -2275,7 +2318,7 @@ impl eframe::App for App {
                         self.open_batch_fix();
                     }
                 });
-                ui.add_enabled_ui(has_file, |ui| {
+                ui.add_enabled_ui(has_mismatch, |ui| {
                     if ui.button(t.fix_volume_identity).clicked() {
                         self.fix_volume_identities();
                     }
@@ -2636,11 +2679,25 @@ fn main() {
     }
     let settings = settings::load();
     let t = i18n::Strings::new(settings.lang);
+    // Restore the last window position/size the user left behind; the
+    // zero default means never moved, keep the stock layout.
+    let saved = settings.win_rect;
+    let has_saved = saved.iter().any(|&v| v > 0.0);
+    let viewport = egui::ViewportBuilder::default()
+        .with_inner_size(if has_saved {
+            [saved[2], saved[3]]
+        } else {
+            [1150.0, 720.0]
+        })
+        .with_min_inner_size([880.0, 500.0])
+        .with_title(t.app_title);
+    let viewport = if has_saved {
+        viewport.with_position([saved[0], saved[1]])
+    } else {
+        viewport
+    };
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1150.0, 720.0])
-            .with_min_inner_size([880.0, 500.0])
-            .with_title(t.app_title),
+        viewport,
         ..Default::default()
     };
     if let Err(e) = eframe::run_native(

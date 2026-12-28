@@ -29,9 +29,10 @@
 - 已错位列表的重触发技巧：批量修改路径 旧文=新文=当前盘符 → 修改 → 保存文件，可重新触发 .lnk 同步。
 - 删除：GUI 删除按钮与 CLI --remove 均为文件手术，同时删 DestList 条目和对应 .lnk 流；另有批量修改路径；knownfolder（GUID 类）条目列表显示「GUID:解析后路径」，编辑结果等于 GUID 解析目标时保留原 knownfolder 引用不降级。
 - cargo test 不刷新主二进制——CLI/GUI 验证前务必 cargo build --release。
-- 批量修复卷身份：工具栏与编辑菜单「修复卷身份」按钮——对灰色条目（流卷身份与路径盘符序列号不一致）批量调 lnk::align_volume_identity 重写 0x2f 卷项盘符 + VolumeID 类型/序列号为该盘当前身份，改动留在内存待保存；典型场景是盘符曾挂过其他卷的陈旧链接（如 Notepad4 的 E:\按键精灵日志.log 记录序列号 0x346D0BAF 而当前 E: 为 0x9DF45B7F）。用户实测通过：点击修复后灰行全部恢复正常。灰行判定 find_volume_mismatches 跳过 scheme/opaque/knownfolder 引用。
+- 批量修复卷身份：工具栏与编辑菜单「一键修复卷身份」按钮——对灰色条目（流卷身份与路径盘符序列号不一致）批量调 lnk::align_volume_identity 重写 0x2f 卷项盘符 + VolumeID 类型/序列号为该盘当前身份，改动留在内存待保存；典型场景是盘符曾挂过其他卷的陈旧链接（如 Notepad4 的 E:\按键精灵日志.log 记录序列号 0x346D0BAF 而当前 E: 为 0x9DF45B7F）。用户实测通过：点击修复后灰行全部恢复正常。灰行判定 find_volume_mismatches 跳过 scheme/opaque/knownfolder 引用。按钮默认禁用，仅当列表中存在灰行（mismatch_rows 非空）时激活。
 - 条目表列：条目#、有效、DestList路径、LNK路径（每行按编号流现算 lnk::current_target，无流/解析失败留空）、最近使用、交互；表头兼作列宽拖拽手柄（边界 ±5px 内悬停显示水平调整光标，drag_started 锁定列、drag_delta 改宽、drag_stopped 存盘），显式宽度持久化于 settings.ini 的 col_widths（全 0 = 自动布局：两个路径列均分剩余宽度）；未拖过前保持旧的自动拉伸布局。
-- 测试状态：cargo test --release 17 项全过；警告基线 1（lnk.rs short_end dead_code）；release exe 2026-12-28 20:17:54。
+- 窗口位置记忆：settings.ini 新增 win_rect = x,y,w,h（外框左上角位置 + 内容尺寸）；每帧变化超过 1px 即写盘，最大化/最小化/全屏时不保存（避免存下临时矩形）；启动时全 0 = 未保存过则用默认 [1150,720] 且不设位置，否则 with_position + with_inner_size 恢复（位置存外框坐标、尺寸存内容尺寸，避免窗口逐次变大）。
+- 测试状态：cargo test --release 17 项全过；警告基线 1（lnk.rs short_end dead_code）；release exe 2026-12-28 20:27:58。
 - 待用户实测更深层手术：GUI 把条目改到更深目录保存后，点击应打开新位置，--dump 核对目录项名。若 shell 拒绝（条目消失/点击不可用），排查优先级：① 目录项 BEEF 块 +20 MFT 引用号（克隆项保留模板旧值）② 末尾 2B 块链偏移 ③ DOS 时间/FILETIME；可 GetFileInformationByHandleEx(FileIdInfo) 取新目录真实文件引用号回填再试。
 
 ## 格式要点与坑（持久经验）
@@ -72,6 +73,7 @@
 - 12-28 深夜（续）：跨盘符移动实装卷身份重写——0x2f 卷项盘符字节 + VolumeID 驱动器类型/序列号（新增 drive_identity/rewrite_volume_identity，FFI 增 GetVolumeInformationW/GetDriveTypeW）；新增回归测试 cross_drive_move_rewrites_volume_identity（夹具 lnk_cad_sample.lnk，E→D 盘符重写、同盘改名不动卷身份、D→E 移回恢复）；用户实测盘符修改成功。
 - 12-28 深夜（再续）：新增「修复卷身份」批量功能（lnk::align_volume_identity + 工具栏/菜单按钮 + i18n），批量修正陈旧链接的卷身份；灰行提示文案更新；新增回归测试 align_volume_identity_repairs_stale_identity；用户实测通过。
 - 12-28 深夜（续2）：条目表新增 LNK路径列（原「路径」表头改为「DestList路径」）、表头拖拽调列宽（settings.ini col_widths 持久化）；egui 0.38 拖拽 API 为 drag_started()/drag_delta()→Vec2/drag_stopped()（无 drag_released，drag_delta 不返 Option）。
+- 12-28 深夜（续3）：修复按钮改名「一键修复卷身份」且默认禁用、仅列表有灰行时激活；新增窗口位置/尺寸记忆（settings.ini win_rect，最大化时不保存）。
 
 ## 可选方向
 
