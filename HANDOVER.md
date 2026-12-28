@@ -36,7 +36,7 @@
 - 条目表列：条目#、有效、DestList路径、LNK路径（每行按编号流现算 lnk::current_target，无流/解析失败留空）、最近使用、交互；表头兼作列宽拖拽手柄（边界 ±5px 内悬停显示水平调整光标，drag_started 锁定列、drag_delta 改宽、drag_stopped 存盘），显式宽度持久化于 settings.ini 的 col_widths（全 0 = 自动布局：两个路径列均分剩余宽度）；未拖过前保持旧的自动拉伸布局。
 - 条目表实时筛选：表格上方筛选框（App.item_filter），大小写不敏感匹配条目#/DestList路径/LNK路径/最近使用/交互列，过滤时显示 命中数/总数；可见行携带原条目索引（draw_item_table 收 (usize, 行) 对），选中/勾选/编辑始终绑定原 DestList 条目；表头全选复选框只切换当前可见行（隐藏行勾选状态保留，批量删除不会误伤）。两个筛选框（程序/条目）尾部均有 ✕ 清除按钮：筛选为空时灰色禁用，有内容时可用，点击即清空。
 - 窗口位置记忆：settings.ini 新增 win_rect = x,y,w,h（外框左上角位置 + 内容尺寸）；每帧变化超过 1px 即写盘，最大化/最小化/全屏时不保存（避免存下临时矩形）；启动时全 0 = 未保存过则用默认 [1150,720] 且不设位置，否则 with_position + with_inner_size 恢复（位置存外框坐标、尺寸存内容尺寸，避免窗口逐次变大）。
-- 测试状态：cargo test --release 17 项全过；警告基线 1（lnk.rs short_end dead_code）；release exe 2026-12-28 21:36（含图标、筛选、对话框键盘导航完整修复版本）。
+- 测试状态：cargo test --release 17 项全过；警告基线 1（lnk.rs short_end dead_code）；release exe 2026-12-28 21:40（含图标、筛选、对话框键盘导航、光标位置修复版本）。
 - 待用户实测更深层手术：GUI 把条目改到更深目录保存后，点击应打开新位置，--dump 核对目录项名。若 shell 拒绝（条目消失/点击不可用），排查优先级：① 目录项 BEEF 块 +20 MFT 引用号（克隆项保留模板旧值）② 末尾 2B 块链偏移 ③ DOS 时间/FILETIME；可 GetFileInformationByHandleEx(FileIdInfo) 取新目录真实文件引用号回填再试。
 
 ## 格式要点与坑（持久经验）
@@ -84,6 +84,7 @@
 - 12-28 深夜（续7）：批量修改路径对话框支持键盘操作——Tab/Shift+Tab 循环切换（焦点序：每行 旧文本→新文本→删除，再 添加规则→确定→取消，蓝色焦点框高亮）、Enter 应用、Esc 取消；提示文案含键盘说明；GUI 实测通过（cua pressKey 的 shift+Tab 不被 egui 识别为 Shift，验证真实组合键需用系统级 keybd_event 模拟）。
 - 12-28 深夜（续8）：修复批量修改路径对话框鼠标点击无法切换焦点的问题——原实现每帧对焦点索引处控件强制 request_focus()，鼠标点击刚给新文本框的焦点下一帧就被抢回；改为边沿触发：仅 Tab 切换帧与对话框首帧主动 request_focus()（新增 BatchDialog.focus_set 持久化标志），其余帧按控件实际 has_focus() 反向同步 focus 索引，鼠标点击可在输入框/按钮间自由移动焦点且高亮框跟随。GUI 实测：点击新文本框焦点与光标即入框、点击回旧文本框正常、点击后 Tab 照常前进到删除按钮、Esc 关闭不应用。
 - 12-28 深夜（续9）：修复对话框焦点循环回绕后高亮与真实焦点脱节的问题——egui 0.38 自带 Tab/方向键焦点遍历（begin_pass 按持焦控件 EventFilter 决定方向，释放焦点置 give_to_next 交下一个 interested_in_focus 控件接管；Shift+Tab 经 widget_next_frame 下帧生效），与我们的 request_focus 打架：批量对话框从取消回绕到旧文本框时 give_to_next 残留，下一帧被新文本框抢走焦点（高亮在旧框但光标/输入在新框）；编辑对话框 Shift+Tab 回绕时 widget_next_frame 覆盖 request_focus。修复：每帧对实际持焦控件 set_focus_lock_filter(tab/方向键/escape 全 true) 压制内置遍历（TextEdit 自身每帧会重设锁，必须在其布局后设置）；编辑对话框升级为边沿触发+has_focus 同步模式（EditDialog.focus_set）。GUI 实测：批量对话框 Tab 6 次回绕输入正常、编辑对话框 Tab 3 次回绕输入正常、Esc 取消不提交。
+- 12-28 深夜（续10）：修复编辑/批量对话框打开时光标停留在旧位置的问题——egui TextEdit 状态（含光标字符位置）按控件 id 持久化，未显式指定 id 时用 next_auto_id（按界面布局位置生成），对话框每次打开布局相同→同一 id→上次点击/输入的光标位置被恢复；cursor_at_end（默认开）只在无历史光标状态时生效（events 里 state.cursor.range(galley).unwrap_or(default)）。修复：App 增加 dlg_seq 计数器，open_edit/open_batch_fix 各 +1，输入框显式 .id(ui.make_persistent_id((salt, dlg_seq[, ri])))，每次打开获得全新状态，光标默认回到文末。注意 egui 0.38 的 Id::new 已弃用（提示用 Id::unique/IdSalt::new），用 make_persistent_id 替代；TextEdit 自身每帧会用 builder 的 event_filter 重设 focus lock，锁过滤器必须在其布局之后设置。GUI 实测：中部点光标→关闭→重开，光标回到文末。
 
 ## 可选方向
 

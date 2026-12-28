@@ -931,6 +931,10 @@ struct App {
     edit: Option<EditDialog>,
     /// Batch path-replacement dialog state; None when closed.
     batch: Option<BatchDialog>,
+    /// Dialog session counter: bumped each time a dialog opens so its text
+    /// inputs get fresh egui widget state (cursor defaults to end of text
+    /// instead of restoring a stale position from the previous session).
+    dlg_seq: u64,
     /// Index of the column boundary currently being dragged to resize
     /// (the column to the left of the boundary); None when idle.
     resizing_col: Option<usize>,
@@ -970,6 +974,7 @@ impl App {
             status: Some(StatusMsg::new(StatusKind::Scanning)),
             edit: None,
             batch: None,
+            dlg_seq: 0,
         resizing_col: None,
         last_win_rect: None,
             fonts_loaded: false,
@@ -1220,6 +1225,7 @@ impl App {
     // ------------------------------------------------------------ entry actions
 
     fn open_edit(&mut self) {
+        self.dlg_seq += 1;
         let idx = match self.selected_item {
             Some(i) => i,
             None => return,
@@ -1493,6 +1499,7 @@ impl App {
     /// Open the batch path-replacement dialog, pre-filled with a suggested
     /// old prefix derived from the paths currently marked invalid.
     fn open_batch_fix(&mut self) {
+        self.dlg_seq += 1;
         let suggestion = match self.file.as_ref() {
             Some(doc) => {
                 let invalid: Vec<String> = doc
@@ -2502,6 +2509,7 @@ impl eframe::App for App {
             let mut focus = ed.focus;
             let mut focus_set = ed.focus_set;
             let mut tab_moved = false;
+            let dlg_seq = self.dlg_seq;
             egui::Window::new(t.dlg_edit_title)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .resizable(false)
@@ -2521,8 +2529,11 @@ impl eframe::App for App {
                         }
                     });
                     ui.label(tr(&t.dlg_entry_num, &[&ed.num]));
-                    let text_resp =
-                        ui.add(egui::TextEdit::singleline(&mut new_buf).desired_width(560.0));
+                    let text_resp = ui.add(
+                        egui::TextEdit::singleline(&mut new_buf)
+                            .desired_width(560.0)
+                            .id(ui.make_persistent_id(("dlg_edit_text", dlg_seq))),
+                    );
                     ui.colored_label(egui::Color32::GRAY, t.dlg_edit_hint);
                     let (ok_resp, cancel_resp) = ui
                         .horizontal(|ui| {
@@ -2625,6 +2636,7 @@ impl eframe::App for App {
             let n_rows = rules.len();
             let total = n_rows * 3 + 3;
             let ok_idx = n_rows * 3 + 1;
+            let dlg_seq = self.dlg_seq;
             let mut focus = self
                 .batch
                 .as_ref()
@@ -2667,12 +2679,14 @@ impl eframe::App for App {
                             .horizontal(|ui| {
                                 let old_resp = ui.add(
                                     egui::TextEdit::singleline(&mut rules[ri].0)
-                                        .desired_width(270.0),
+                                        .desired_width(270.0)
+                                        .id(ui.make_persistent_id(("batch_old", dlg_seq, ri))),
                                 );
                                 ui.label("→");
                                 let new_resp = ui.add(
                                     egui::TextEdit::singleline(&mut rules[ri].1)
-                                        .desired_width(270.0),
+                                        .desired_width(270.0)
+                                        .id(ui.make_persistent_id(("batch_new", dlg_seq, ri))),
                                 );
                                 let del_resp = ui.button(self.t.batch_del_rule);
                                 (old_resp, new_resp, del_resp)
