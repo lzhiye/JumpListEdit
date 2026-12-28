@@ -24,8 +24,8 @@
 
 - 设计原则（用户拍板）：编辑必须同步修改 .ms 内对应编号 .lnk 流，绝不允许静默跳过；曾实装过「更深层静默跳过」，已被撤销。
 - save_doc 流程：备份 .bak（存在不覆盖）→ 重写 DestList → 应用 pending_renames 三元组（条目号,旧路径,新路径）同步各 LNK 流 → write_cfb → 就地写回 → sync_custom_destinations 同步 sibling 固定项文件（存在才处理）。返回 (bak 路径, 警告列表)。
-- .lnk 同步能力（lnk.rs，均经用户实测或回归测试）：同目录改名、盘符变化（需同步重写 0x2f 卷项盘符字节 + VolumeID 驱动器类型/序列号，12-28 深夜修复，待用户复测）、跨目录同深度（目录项逐层改短名+长名）、新路径更浅（删末尾目录项）、新路径更深（克隆最深目录项合成，保持原编码与偶数对齐；旧路径在盘根无目录项时以文件项做模板，class 转目录 (c & !0x03)|0x01、flag 0x20→0x10）、8.3 短名别名、share-link 布局。CustomDestinations 固定项直调 rename_target，同获全部能力。
-- 守卫：盘符/跨卷编辑防御已于 12-28 移除（crosses_volume 卷序列号比对守卫已删）；深夜实测发现仅改字符串后任务栏仍显示旧盘符，根因是 shell 按卷身份解析目标，已补实装 rewrite_volume_identity（跨盘符移动时重写卷项与 VolumeID），待用户复测；lnk_dir_chain_mismatch（链接目录链与其自身目标不符，如 UNC/共享链接）保留。
+- .lnk 同步能力（lnk.rs，均经用户实测或回归测试）：同目录改名、盘符变化（需同步重写 0x2f 卷项盘符字节 + VolumeID 驱动器类型/序列号，12-28 深夜修复并经用户实测通过）、跨目录同深度（目录项逐层改短名+长名）、新路径更浅（删末尾目录项）、新路径更深（克隆最深目录项合成，保持原编码与偶数对齐；旧路径在盘根无目录项时以文件项做模板，class 转目录 (c & !0x03)|0x01、flag 0x20→0x10）、8.3 短名别名、share-link 布局。CustomDestinations 固定项直调 rename_target，同获全部能力。
+- 守卫：盘符/跨卷编辑防御已于 12-28 移除（crosses_volume 卷序列号比对守卫已删）；深夜实测发现仅改字符串后任务栏仍显示旧盘符，根因是 shell 按卷身份解析目标，已补实装 rewrite_volume_identity（跨盘符移动时重写卷项与 VolumeID），用户实测盘符修改成功；lnk_dir_chain_mismatch（链接目录链与其自身目标不符，如 UNC/共享链接）保留。
 - 已错位列表的重触发技巧：批量修改路径 旧文=新文=当前盘符 → 修改 → 保存文件，可重新触发 .lnk 同步。
 - 删除：GUI 删除按钮与 CLI --remove 均为文件手术，同时删 DestList 条目和对应 .lnk 流；另有批量修改路径；knownfolder（GUID 类）条目列表显示「GUID:解析后路径」，编辑结果等于 GUID 解析目标时保留原 knownfolder 引用不降级。
 - cargo test 不刷新主二进制——CLI/GUI 验证前务必 cargo build --release。
@@ -67,7 +67,7 @@
 - 12-28 白天：CFB 红黑树/ENDOFCCHAIN 修复、偶数块链对齐、cust 固定项同步、盘符变化、跨卷守卫、跨目录同深度/更浅手术。
 - 12-28 晚：更深层目录项合成实装（撤销「更深静默跳过」）。
 - 12-28 深夜：移除盘符编辑防御（crosses_volume 守卫删除）；修复 CFB 读取丢弃不完整尾扇区（Notepad4 从程序列表消失）；新增 2 项回归测试。
-- 12-28 深夜（续）：跨盘符移动实装卷身份重写——0x2f 卷项盘符字节 + VolumeID 驱动器类型/序列号（新增 drive_identity/rewrite_volume_identity，FFI 增 GetVolumeInformationW/GetDriveTypeW）；新增回归测试 cross_drive_move_rewrites_volume_identity（夹具 lnk_cad_sample.lnk，E→D 盘符重写、同盘改名不动卷身份、D→E 移回恢复）。
+- 12-28 深夜（续）：跨盘符移动实装卷身份重写——0x2f 卷项盘符字节 + VolumeID 驱动器类型/序列号（新增 drive_identity/rewrite_volume_identity，FFI 增 GetVolumeInformationW/GetDriveTypeW）；新增回归测试 cross_drive_move_rewrites_volume_identity（夹具 lnk_cad_sample.lnk，E→D 盘符重写、同盘改名不动卷身份、D→E 移回恢复）；用户实测盘符修改成功。
 
 ## 可选方向
 
