@@ -117,6 +117,8 @@ pub struct Strings {
     pub dirty_dot: &'static str,
     // left panel
     pub filter_hint: &'static str,
+    /// Live filter box of the center entry table.
+    pub item_filter_hint: &'static str,
     pub no_files: &'static str,
     pub unidentified_header: &'static str,
     pub identity_unknown: &'static str,
@@ -223,6 +225,7 @@ impl Strings {
                 dirty_marker: "● 未保存",
                 dirty_dot: "●",
                 filter_hint: "筛选程序…",
+                item_filter_hint: "筛选条目（编号/路径/时间/次数）…",
                 no_files: "未找到跳转列表文件",
                 unidentified_header: "—— 以下文件未能识别身份 ——",
                 identity_unknown: "身份未知",
@@ -325,6 +328,7 @@ impl Strings {
                 dirty_marker: "● unsaved",
                 dirty_dot: "●",
                 filter_hint: "Filter programs…",
+                item_filter_hint: "Filter entries (number/path/time/count)…",
                 no_files: "No jump list files found",
                 unidentified_header: "—— files below could not be identified ——",
                 identity_unknown: "identity unknown",

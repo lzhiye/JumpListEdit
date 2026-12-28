@@ -908,6 +908,8 @@ struct App {
     /// Row indices ticked in the entry table, for batch delete.
     item_checked: HashSet<usize>,
     filter: String,
+    /// Live filter for the center entry table (matches cell text).
+    item_filter: String,
     status: Option<StatusMsg>,
     edit: Option<EditDialog>,
     /// Batch path-replacement dialog state; None when closed.
@@ -947,6 +949,7 @@ impl App {
             selected_item: None,
             item_checked: HashSet::new(),
             filter: String::new(),
+            item_filter: String::new(),
             status: Some(StatusMsg::new(StatusKind::Scanning)),
             edit: None,
             batch: None,
@@ -1608,7 +1611,7 @@ impl App {
         ui: &mut egui::Ui,
         headers: [&str; 6],
         widths: [f32; 6],
-        rows: &[[String; 6]],
+        rows: &[(usize, [String; 6])],
     ) {
         let row_h = 24.0;
         let font_id = egui::TextStyle::Body.resolve(ui.style());
@@ -1618,14 +1621,18 @@ impl App {
         // Header row: select-all checkbox + column titles. The titles also
         // act as resize handles: drag near a column boundary to widen or
         // narrow that column; explicit widths persist in settings.
-        let n_rows = rows.len();
-        let all_on = n_rows > 0 && self.item_checked.len() == n_rows;
+        let all_on = !rows.is_empty() && rows.iter().all(|(i, _)| self.item_checked.contains(i));
         ui.horizontal(|ui| {
             let mut all = all_on;
             if ui.checkbox(&mut all, "").changed() {
-                self.item_checked.clear();
-                if !all_on {
-                    self.item_checked.extend(0..n_rows);
+                // Toggle only the visible (filtered) rows; hidden rows keep
+                // their checked state so batch actions never touch them.
+                for (i, _) in rows {
+                    if all_on {
+                        self.item_checked.remove(i);
+                    } else {
+                        self.item_checked.insert(*i);
+                    }
                 }
             }
             let (hresp, hpainter) = ui.allocate_painter(
@@ -1690,7 +1697,7 @@ impl App {
         let mut dbl = None;
         let mut ctx_at = None;
         egui::ScrollArea::vertical().id_salt("items").show(ui, |ui| {
-            for (i, row) in rows.iter().enumerate() {
+            for &(i, ref row) in rows.iter() {
                 ui.horizontal(|ui| {
                     let mut on = self.item_checked.contains(&i);
                     if ui.checkbox(&mut on, "").changed() {
@@ -1879,6 +1886,33 @@ impl App {
         } else {
             [num_w, valid_w, auto_path_w, auto_path_w, date_w, notes_w]
         };
+        // Live filter: keep rows whose entry number / paths / date /
+        // interaction text contains the filter (case-insensitive). The
+        // original entry index travels with each visible row so selection,
+        // checkboxes and edits stay bound to the underlying DestList entry.
+        let f = self.item_filter.trim().to_lowercase();
+        let matches = |row: &[String; 6]| {
+            f.is_empty()
+                || [0usize, 2, 3, 4, 5]
+                    .iter()
+                    .any(|&ci| row[ci].to_lowercase().contains(&f))
+        };
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.item_filter)
+                    .hint_text(t.item_filter_hint),
+            );
+            if !f.is_empty() {
+                let hits = rows.iter().filter(|row| matches(row)).count();
+                ui.label(format!("{}/{}", hits, rows.len()));
+            }
+        });
+        let vis: Vec<(usize, [String; 6])> = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| matches(row))
+            .map(|(i, row)| (i, row.clone()))
+            .collect();
         self.draw_item_table(
             ui,
             [
@@ -1890,7 +1924,7 @@ impl App {
                 t.th_interactions,
             ],
             widths,
-            &rows,
+            &vis,
         );
     }
 }
@@ -2672,6 +2706,11 @@ fn cli_remove(path: &str, substr: &str) -> Result<(), String> {
 
 // ---------------------------------------------------------------- main
 
+/// Window/taskbar icon: 64x64 RGBA pixels generated from the project icon
+/// at build time (assets/icon64.rgba); embedded so no PNG decoder is needed.
+const ICON_RGBA: &[u8] = include_bytes!("../assets/icon64.rgba");
+const ICON_SIZE: u32 = 64;
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if let Some(code) = run_cli(&args) {
@@ -2684,6 +2723,11 @@ fn main() {
     let saved = settings.win_rect;
     let has_saved = saved.iter().any(|&v| v > 0.0);
     let viewport = egui::ViewportBuilder::default()
+        .with_icon(std::sync::Arc::new(egui::IconData {
+            rgba: ICON_RGBA.to_vec(),
+            width: ICON_SIZE,
+            height: ICON_SIZE,
+        }))
         .with_inner_size(if has_saved {
             [saved[2], saved[3]]
         } else {

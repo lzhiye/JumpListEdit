@@ -7,6 +7,7 @@
 ## 项目位置与技术栈
 
 - 代码：E:\Rust Projects\JumpListEdit（Rust edition 2024；GUI 用 eframe 0.38 + rfd 0.18；依赖仅 eframe/rfd/chrono，无 LNK 解析库，格式全部手写手术）
+- 构建依赖 winres 0.1.12（build.rs 嵌入 assets\icon.ico 为 exe 图标，纯 Rust 无需 rc.exe）；assets\ 存 icon-src.png（源图）、icon.ico（多尺寸）、icon64.rgba（64x64 非预乘 RGBA，main.rs include_bytes! 嵌入并经 ViewportBuilder::with_icon 设为窗口/任务栏图标）
 - Git 仓库已初始化（2026-12-28）；约定：较大修改完成后必须 git commit 提交版本
 - 发布二进制：target\release\JumpListEdit.exe；配置目录 %APPDATA%\JumpListEdit（首启自动迁移旧 %APPDATA%\jledit 设置）
 - 测试夹具在项目 test\ 目录（CARGO_MANIFEST_DIR 相对定位）；辅助脚本在 E:\jumplist-tools\test\（lnkdump.js、lnkparse.js、cfb_dump.js、lnkpatch 等，Node v24.14.0）
@@ -31,8 +32,9 @@
 - cargo test 不刷新主二进制——CLI/GUI 验证前务必 cargo build --release。
 - 批量修复卷身份：工具栏与编辑菜单「一键修复卷身份」按钮——对灰色条目（流卷身份与路径盘符序列号不一致）批量调 lnk::align_volume_identity 重写 0x2f 卷项盘符 + VolumeID 类型/序列号为该盘当前身份，改动留在内存待保存；典型场景是盘符曾挂过其他卷的陈旧链接（如 Notepad4 的 E:\按键精灵日志.log 记录序列号 0x346D0BAF 而当前 E: 为 0x9DF45B7F）。用户实测通过：点击修复后灰行全部恢复正常。灰行判定 find_volume_mismatches 跳过 scheme/opaque/knownfolder 引用。按钮默认禁用，仅当列表中存在灰行（mismatch_rows 非空）时激活。
 - 条目表列：条目#、有效、DestList路径、LNK路径（每行按编号流现算 lnk::current_target，无流/解析失败留空）、最近使用、交互；表头兼作列宽拖拽手柄（边界 ±5px 内悬停显示水平调整光标，drag_started 锁定列、drag_delta 改宽、drag_stopped 存盘），显式宽度持久化于 settings.ini 的 col_widths（全 0 = 自动布局：两个路径列均分剩余宽度）；未拖过前保持旧的自动拉伸布局。
+- 条目表实时筛选：表格上方筛选框（App.item_filter），大小写不敏感匹配条目#/DestList路径/LNK路径/最近使用/交互列，过滤时显示 命中数/总数；可见行携带原条目索引（draw_item_table 收 (usize, 行) 对），选中/勾选/编辑始终绑定原 DestList 条目；表头全选复选框只切换当前可见行（隐藏行勾选状态保留，批量删除不会误伤）。
 - 窗口位置记忆：settings.ini 新增 win_rect = x,y,w,h（外框左上角位置 + 内容尺寸）；每帧变化超过 1px 即写盘，最大化/最小化/全屏时不保存（避免存下临时矩形）；启动时全 0 = 未保存过则用默认 [1150,720] 且不设位置，否则 with_position + with_inner_size 恢复（位置存外框坐标、尺寸存内容尺寸，避免窗口逐次变大）。
-- 测试状态：cargo test --release 17 项全过；警告基线 1（lnk.rs short_end dead_code）；release exe 2026-12-28 20:27:58。
+- 测试状态：cargo test --release 17 项全过；警告基线 1（lnk.rs short_end dead_code）；release exe 2026-12-28（含图标与条目筛选版本）。
 - 待用户实测更深层手术：GUI 把条目改到更深目录保存后，点击应打开新位置，--dump 核对目录项名。若 shell 拒绝（条目消失/点击不可用），排查优先级：① 目录项 BEEF 块 +20 MFT 引用号（克隆项保留模板旧值）② 末尾 2B 块链偏移 ③ DOS 时间/FILETIME；可 GetFileInformationByHandleEx(FileIdInfo) 取新目录真实文件引用号回填再试。
 
 ## 格式要点与坑（持久经验）
@@ -74,6 +76,7 @@
 - 12-28 深夜（再续）：新增「修复卷身份」批量功能（lnk::align_volume_identity + 工具栏/菜单按钮 + i18n），批量修正陈旧链接的卷身份；灰行提示文案更新；新增回归测试 align_volume_identity_repairs_stale_identity；用户实测通过。
 - 12-28 深夜（续2）：条目表新增 LNK路径列（原「路径」表头改为「DestList路径」）、表头拖拽调列宽（settings.ini col_widths 持久化）；egui 0.38 拖拽 API 为 drag_started()/drag_delta()→Vec2/drag_stopped()（无 drag_released，drag_delta 不返 Option）。
 - 12-28 深夜（续3）：修复按钮改名「一键修复卷身份」且默认禁用、仅列表有灰行时激活；新增窗口位置/尺寸记忆（settings.ini win_rect，最大化时不保存）。
+- 12-28 深夜（续4）：新增应用图标（用户提供的剪贴板图 → assets\icon.ico 七尺寸 + icon64.rgba 窗口图标；build.rs 接 winres）；条目表新增实时筛选框（匹配计数、全选仅作用可见行）。
 
 ## 可选方向
 

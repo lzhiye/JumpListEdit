@@ -11,3 +11,6 @@ path = "src/main.rs"
 eframe = "0.38.1"
 rfd = "0.18.0"
 chrono = "0.4"
+
+[build-dependencies]
+winres = "0.1.12"
