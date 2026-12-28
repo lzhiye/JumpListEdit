@@ -1818,9 +1818,9 @@ impl App {
             .map(|e| {
                 opaque_display(doc, e).or_else(|| {
                     if is_knownfolder_ref(&e.path) {
-                        // Show GUID references as GUID:<resolved path>
+                        // Show GUID references as GUID {<resolved path>}
                         // so the redirection is visible in the list.
-                        resolve_knownfolder(&e.path).map(|full| format!("GUID:{full}"))
+                        resolve_knownfolder(&e.path).map(|full| format!("GUID {{{full}}}"))
                     } else {
                         None
                     }
@@ -1906,6 +1906,11 @@ impl App {
                 let hits = rows.iter().filter(|row| matches(row)).count();
                 ui.label(format!("{}/{}", hits, rows.len()));
             }
+            ui.add_enabled_ui(!self.item_filter.is_empty(), |ui| {
+                if ui.button("✕").clicked() {
+                    self.item_filter.clear();
+                }
+            });
         });
         let vis: Vec<(usize, [String; 6])> = rows
             .iter()
@@ -2378,9 +2383,17 @@ impl eframe::App for App {
             .resizable(true)
             .default_size(300.0)
             .show(ui, |ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.filter).hint_text(t.filter_hint),
-                );
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.filter)
+                            .hint_text(t.filter_hint),
+                    );
+                    ui.add_enabled_ui(!self.filter.is_empty(), |ui| {
+                        if ui.button("✕").clicked() {
+                            self.filter.clear();
+                        }
+                    });
+                });
                 ui.separator();
                 if self.apps_loading {
                     ui.horizontal(|ui| {
