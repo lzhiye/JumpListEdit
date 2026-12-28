@@ -29,7 +29,7 @@
 - 已错位列表的重触发技巧：批量修改路径 旧文=新文=当前盘符 → 修改 → 保存文件，可重新触发 .lnk 同步。
 - 删除：GUI 删除按钮与 CLI --remove 均为文件手术，同时删 DestList 条目和对应 .lnk 流；另有批量修改路径；knownfolder（GUID 类）条目列表显示「GUID:解析后路径」，编辑结果等于 GUID 解析目标时保留原 knownfolder 引用不降级。
 - cargo test 不刷新主二进制——CLI/GUI 验证前务必 cargo build --release。
-- 批量修复卷身份：工具栏与编辑菜单「修复卷身份」按钮——对灰色条目（流卷身份与路径盘符序列号不一致）批量调 lnk::align_volume_identity 重写 0x2f 卷项盘符 + VolumeID 类型/序列号为该盘当前身份，改动留在内存待保存；典型场景是盘符曾挂过其他卷的陈旧链接（如 Notepad4 的 E:\按键精灵日志.log 记录序列号 0x346D0BAF 而当前 E: 为 0x9DF45B7F）。灰行判定 find_volume_mismatches 跳过 scheme/opaque/knownfolder 引用。
+- 批量修复卷身份：工具栏与编辑菜单「修复卷身份」按钮——对灰色条目（流卷身份与路径盘符序列号不一致）批量调 lnk::align_volume_identity 重写 0x2f 卷项盘符 + VolumeID 类型/序列号为该盘当前身份，改动留在内存待保存；典型场景是盘符曾挂过其他卷的陈旧链接（如 Notepad4 的 E:\按键精灵日志.log 记录序列号 0x346D0BAF 而当前 E: 为 0x9DF45B7F）。用户实测通过：点击修复后灰行全部恢复正常。灰行判定 find_volume_mismatches 跳过 scheme/opaque/knownfolder 引用。
 - 测试状态：cargo test --release 17 项全过；警告基线 1（lnk.rs short_end dead_code）；release exe 2026-12-28 20:08:03。
 - 待用户实测更深层手术：GUI 把条目改到更深目录保存后，点击应打开新位置，--dump 核对目录项名。若 shell 拒绝（条目消失/点击不可用），排查优先级：① 目录项 BEEF 块 +20 MFT 引用号（克隆项保留模板旧值）② 末尾 2B 块链偏移 ③ DOS 时间/FILETIME；可 GetFileInformationByHandleEx(FileIdInfo) 取新目录真实文件引用号回填再试。
 
