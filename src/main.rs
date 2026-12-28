@@ -2514,6 +2514,11 @@ impl eframe::App for App {
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .resizable(false)
                 .collapsible(false)
+                // egui sizes a fresh window from the 340x420 default during its
+                // first sizing pass, and TextEdit clamps desired_width to the
+                // available width, which locked the input at ~333px. A wide
+                // default gives the sizing pass enough room for the 1120px input.
+                .default_width(1160.0)
                 .show(ui.ctx(), |ui| {
                     ui.input(|i| {
                         if i.key_pressed(egui::Key::Tab) {
@@ -2531,7 +2536,7 @@ impl eframe::App for App {
                     ui.label(tr(&t.dlg_entry_num, &[&ed.num]));
                     let text_resp = ui.add(
                         egui::TextEdit::singleline(&mut new_buf)
-                            .desired_width(560.0)
+                            .desired_width(1120.0)
                             .id(ui.make_persistent_id(("dlg_edit_text", dlg_seq))),
                     );
                     ui.colored_label(egui::Color32::GRAY, t.dlg_edit_hint);
