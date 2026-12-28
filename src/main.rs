@@ -912,6 +912,9 @@ struct App {
     edit: Option<EditDialog>,
     /// Batch path-replacement dialog state; None when closed.
     batch: Option<BatchDialog>,
+    /// Index of the column boundary currently being dragged to resize
+    /// (the column to the left of the boundary); None when idle.
+    resizing_col: Option<usize>,
     fonts_loaded: bool,
     // --- new in the menu/toolbar/i18n revision ---
     settings: settings::Settings,
@@ -945,6 +948,7 @@ impl App {
             status: Some(StatusMsg::new(StatusKind::Scanning)),
             edit: None,
             batch: None,
+        resizing_col: None,
             fonts_loaded: false,
             settings,
             t,
@@ -1599,16 +1603,18 @@ impl App {
     fn draw_item_table(
         &mut self,
         ui: &mut egui::Ui,
-        headers: [&str; 5],
-        widths: [f32; 5],
-        rows: &[[String; 5]],
+        headers: [&str; 6],
+        widths: [f32; 6],
+        rows: &[[String; 6]],
     ) {
         let row_h = 24.0;
         let font_id = egui::TextStyle::Body.resolve(ui.style());
         let t = self.t;
         let selected_item = self.selected_item;
 
-        // Header row: select-all checkbox + column titles.
+        // Header row: select-all checkbox + column titles. The titles also
+        // act as resize handles: drag near a column boundary to widen or
+        // narrow that column; explicit widths persist in settings.
         let n_rows = rows.len();
         let all_on = n_rows > 0 && self.item_checked.len() == n_rows;
         ui.horizontal(|ui| {
@@ -1621,10 +1627,11 @@ impl App {
             }
             let (hresp, hpainter) = ui.allocate_painter(
                 egui::vec2(ui.available_width(), row_h),
-                egui::Sense::hover(),
+                egui::Sense::click_and_drag(),
             );
             let hrect = hresp.rect;
             let mut x = hrect.left() + 6.0;
+            let mut bounds = [0.0f32; 6];
             for (ci, h) in headers.iter().enumerate() {
                 hpainter.text(
                     egui::pos2(x, hrect.center().y),
@@ -1634,6 +1641,44 @@ impl App {
                     ui.visuals().text_color(),
                 );
                 x += widths[ci] + 12.0;
+                bounds[ci] = x - 6.0; // middle of the gap after column ci
+            }
+            let ptr = hresp.interact_pointer_pos().or_else(|| hresp.hover_pos());
+            let mut near_boundary = false;
+            if let Some(ptr) = ptr {
+                let mut best: Option<usize> = None;
+                let mut best_d = f32::MAX;
+                for (ci, &bx) in bounds.iter().enumerate() {
+                    let d = (ptr.x - bx).abs();
+                    if d <= 5.0 && d < best_d {
+                        best = Some(ci);
+                        best_d = d;
+                    }
+                }
+                if hresp.drag_started() {
+                    if let Some(ci) = best {
+                        // Freeze the effective widths so the drag edits them.
+                        if self.settings.col_widths.iter().any(|&w| w <= 0.0) {
+                            self.settings.col_widths = widths;
+                        }
+                        self.resizing_col = Some(ci);
+                    }
+                }
+                if let Some(ci) = self.resizing_col {
+                    let delta = hresp.drag_delta();
+                    if delta.x != 0.0 {
+                        let w = (self.settings.col_widths[ci] + delta.x).clamp(24.0, 2000.0);
+                        self.settings.col_widths[ci] = w;
+                    }
+                } else {
+                    near_boundary = best.is_some();
+                }
+            }
+            if hresp.drag_stopped() && self.resizing_col.take().is_some() {
+                settings::save(&self.settings);
+            }
+            if near_boundary {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
             }
         });
         ui.separator();
@@ -1772,7 +1817,22 @@ impl App {
                 })
             })
             .collect();
-        let rows: Vec<[String; 5]> = doc
+        // LNK target per entry, parsed from the numbered .lnk stream, so
+        // DestList and stream contents can be compared at a glance.
+        let lnk_displays: Vec<String> = doc
+            .dest
+            .entries
+            .iter()
+            .map(|e| {
+                let hex = format!("{:x}", destlist::entry_number(&e.fixed));
+                doc.streams
+                    .iter()
+                    .find(|s| s.name.eq_ignore_ascii_case(&hex))
+                    .and_then(|s| lnk::current_target(&s.data).ok())
+                    .unwrap_or_default()
+            })
+            .collect();
+        let rows: Vec<[String; 6]> = doc
             .dest
             .entries
             .iter()
@@ -1786,6 +1846,7 @@ impl App {
                         "".to_string()
                     },
                     displays[i].clone().unwrap_or_else(|| e.path.clone()),
+                    lnk_displays[i].clone(),
                     destlist::format_filetime(destlist::last_used(&e.fixed)),
                     format!(
                         "{}{}{}",
@@ -1805,19 +1866,27 @@ impl App {
         let date_w = 130.0f32;
         let notes_w = 110.0f32;
         let valid_w = 64.0f32;
-        // The extra 24px reserves room for the row checkbox column, so the
-        // last column's text is not clipped at the right edge.
-        let path_w = (total - num_w - date_w - notes_w - valid_w - 36.0 - 24.0).max(80.0);
+        // Auto layout until the user drags a column boundary: the two path
+        // columns share the leftover width. The 36px + 24px reserves keep
+        // the checkbox column from clipping the last column's text.
+        let auto_path_w =
+            (total - num_w - date_w - notes_w - valid_w - 36.0 - 24.0).max(160.0) / 2.0;
+        let widths: [f32; 6] = if self.settings.col_widths.iter().any(|&w| w > 0.0) {
+            self.settings.col_widths
+        } else {
+            [num_w, valid_w, auto_path_w, auto_path_w, date_w, notes_w]
+        };
         self.draw_item_table(
             ui,
             [
                 t.th_entry,
                 t.th_valid,
                 t.th_path,
+                t.th_lnk_path,
                 t.th_last_used,
                 t.th_interactions,
             ],
-            [num_w, valid_w, path_w, date_w, notes_w],
+            widths,
             &rows,
         );
     }
