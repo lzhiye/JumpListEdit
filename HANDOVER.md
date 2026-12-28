@@ -17,7 +17,7 @@
 - src/cfb.rs：CFB/OLE 复合文件读写（read_cfb / write_cfb，重建合法红黑树目录）
 - src/destlist.rs：DestList 解析与 set_path
 - src/lnk.rs（核心）：LNK 流目标手术——rename_target（变长改名 + 目录项手术/合成 + verify 自检）、current_target（LinkInfo LocalBasePath 优先，IDList 短名兜底）、sync_stream_target（统一入口，目录链一致性预检）
-- src/main.rs：FileDoc、save_doc、confirm_edit、remove_entry_and_stream、sync_custom_destinations、crosses_volume 守卫、批量修改、knownfolder 解析、灰色条目显示
+- src/main.rs：FileDoc、save_doc、confirm_edit、remove_entry_and_stream、sync_custom_destinations、批量修改、knownfolder 解析、灰色条目显示
 - src/apps.rs、src/i18n.rs、src/settings.rs
 
 ## 当前功能状态（无遗留待办）
@@ -25,11 +25,11 @@
 - 设计原则（用户拍板）：编辑必须同步修改 .ms 内对应编号 .lnk 流，绝不允许静默跳过；曾实装过「更深层静默跳过」，已被撤销。
 - save_doc 流程：备份 .bak（存在不覆盖）→ 重写 DestList → 应用 pending_renames 三元组（条目号,旧路径,新路径）同步各 LNK 流 → write_cfb → 就地写回 → sync_custom_destinations 同步 sibling 固定项文件（存在才处理）。返回 (bak 路径, 警告列表)。
 - .lnk 同步能力（lnk.rs，均经用户实测或回归测试）：同目录改名、盘符变化（IDList 父项标识是卷序列号而非盘符，无需重建）、跨目录同深度（目录项逐层改短名+长名）、新路径更浅（删末尾目录项）、新路径更深（克隆最深目录项合成，保持原编码与偶数对齐；旧路径在盘根无目录项时以文件项做模板，class 转目录 (c & !0x03)|0x01、flag 0x20→0x10）、8.3 短名别名、share-link 布局。CustomDestinations 固定项直调 rename_target，同获全部能力。
-- 守卫：crosses_volume（main.rs 卷序列号比对，跨物理盘编辑上游拦截——跨盘移动点击会报「选择的项目不可用」）；lnk_dir_chain_mismatch（链接目录链与其自身目标不符，如 UNC/共享链接）。
+- 守卫：盘符/跨卷编辑防御已于 12-28 移除（crosses_volume 卷序列号比对守卫已删；跨目录/更深层手术已实测通过，盘符修改放行待用户实测）；lnk_dir_chain_mismatch（链接目录链与其自身目标不符，如 UNC/共享链接）保留。
 - 已错位列表的重触发技巧：批量修改路径 旧文=新文=当前盘符 → 修改 → 保存文件，可重新触发 .lnk 同步。
 - 删除：GUI 删除按钮与 CLI --remove 均为文件手术，同时删 DestList 条目和对应 .lnk 流；另有批量修改路径；knownfolder（GUID 类）条目列表显示「GUID:解析后路径」，编辑结果等于 GUID 解析目标时保留原 knownfolder 引用不降级。
 - cargo test 不刷新主二进制——CLI/GUI 验证前务必 cargo build --release。
-- 测试状态：cargo test --release 14 项全过；警告基线 1（lnk.rs short_end dead_code）；release exe 2026-12-28 18:14:40。
+- 测试状态：cargo test --release 15 项全过；警告基线 1（lnk.rs short_end dead_code）；release exe 2026-12-28 19:17:29。
 - 待用户实测更深层手术：GUI 把条目改到更深目录保存后，点击应打开新位置，--dump 核对目录项名。若 shell 拒绝（条目消失/点击不可用），排查优先级：① 目录项 BEEF 块 +20 MFT 引用号（克隆项保留模板旧值）② 末尾 2B 块链偏移 ③ DOS 时间/FILETIME；可 GetFileInformationByHandleEx(FileIdInfo) 取新目录真实文件引用号回填再试。
 
 ## 格式要点与坑（持久经验）
@@ -40,11 +40,12 @@
 - 扩展块链必须从偶数 item 偏移开始（at += at % 2）：短名长度奇偶翻转时旧填充必须重算，替换区域 12..blocks_at-2；解析 BEEF0004 块时带奇偶回退，兼容被旧代码写坏的文件。
 - 目标项匹配三级优先：① BEEF0004 长名==旧名 ② 项短名==GetShortPathNameW(旧路径) 的文件名（大小写不敏感）③ IDList 恰一个文件项。GetShortPathNameW 对磁盘不存在的路径返回 0——查新名 8.3 失败就回退新长名（shell 对无别名文件本就如此存）。
 - LinkInfo：LocalBasePath 是系统 ANSI 代码页（本机 936/GBK），current_target 优先取它（只取 IDList 短名会丢目录信息）；字符串区变长后按原偏移顺序重排并回写各 off 字段；重建后必须把新长度回写开头 LinkInfoSize 字段——漏写的症状是该条目从菜单消失但文件整体被接受（与整文件拒绝的「整列表清空」症状可区分）；原版流 LinkInfo 内 NUL 后多余的 1 字节填充可丢弃，shell 接受。
-- 卷块：LinkInfo +12 偏移指向，+4 驱动器类型、+8 卷序列号；shell 按卷标识解析目标，跨物理盘移动无法用字符串补丁修复（故有 crosses_volume 拦截）。
+- 卷块：LinkInfo +12 偏移指向，+4 驱动器类型、+8 卷序列号；shell 按卷标识解析目标，跨物理盘移动无法用字符串补丁修复（盘符/跨卷防御已于 12-28 移除：IDList 父项标识是卷序列号而非盘符，盘符修改无需动卷块）。
 - share-link 型 LNK：LinkInfo +8 dword 为存在标志（bit0=VolumeID、bit1=网络共享），置位时 +20 是 share 块偏移（CommonPathSuffix 在 +24）；share 块 +8 u32=UNC netname 偏移，netname NUL 后紧跟相对路径（CommonPathSuffix 常指向同段）；LocalBasePath 只存基础目录，文件名在相对路径里。LBP 仅在等于旧路径或以 反斜杠+旧文件名 结尾时才改写；current_target 在 bit1 置位时拼接还原完整路径（LBP 为空则拼 UNC）。
 - shell 会自行重写编号 .lnk 流（点击后约 9 字节 diff：时间戳/VolumeID 刷新，目录项结构与名称保留）——验证时区分「shell 重写」与「我们的重建」。
 - 同卷下菜单点击解析不严格依赖 LNK 滞留目标（点击实测落到新位置，候选解释：shell 同卷按文件名回退查找），但这不豁免 LNK 同步的设计原则要求。
 - CFB：链尾 ENDOFCCHAIN=0xFFFFFFFE（0xFFFFFFFF 是空闲扇区）；目录必须是合法红黑树，非法时 shell 整文件拒绝而 StgOpenStorage 仍返回 S_OK（ole32 通过不代表 shell 接受）。
+- CFB 文件最后一个扇区可能不满 512 字节（shell 重写后常见）；read_cfb 必须钳制读取实际存在的字节，丢弃会截短流、DestList 解析失败（12-28 Notepad4 消失事故：2106024 % 512 = 168，DestList 短 168 字节解析报错，叠加 hide_empty=1 整个条目被隐藏）；回归测试 cfb::tests::read_cfb_partial_last_sector / read_cfb_partial_directory_tail。
 - edition 2024：extern "system" 块必须写成 unsafe extern "system"。
 - 辅助脚本缺陷：test/cfb_dump.js 自带 ENDOFCCHAIN bug（0xFFFFFFFF，解析正确文件会越界崩）；lnkdump.js 的 flag 表不可靠。
 
@@ -65,6 +66,7 @@
 - 12-27：变长改名同步、8.3 别名匹配、share-link、LinkInfoSize 回写。
 - 12-28 白天：CFB 红黑树/ENDOFCCHAIN 修复、偶数块链对齐、cust 固定项同步、盘符变化、跨卷守卫、跨目录同深度/更浅手术。
 - 12-28 晚：更深层目录项合成实装（撤销「更深静默跳过」）。
+- 12-28 深夜：移除盘符编辑防御（crosses_volume 守卫删除）；修复 CFB 读取丢弃不完整尾扇区（Notepad4 从程序列表消失）；新增 2 项回归测试。
 
 ## 可选方向
 

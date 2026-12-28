@@ -154,10 +154,13 @@ pub fn read_cfb(data: &[u8]) -> Result<Vec<Stream>, String> {
     let mut entries: Vec<DirEntry> = Vec::new();
     for &sid in &chain(&fat, dir_start) {
         let base = 512 + sid as usize * sector_size;
-        if base + sector_size > data.len() {
-            return Err("directory sector out of range".into());
+        if base >= data.len() {
+            break;
         }
-        for i in 0..(sector_size / 128) {
+        // The file's last sector may be partial (the shell does not always
+        // pad it): read the bytes that are actually present.
+        let end = (base + sector_size).min(data.len());
+        for i in 0..((end - base) / 128) {
             let e = base + i * 128;
             let name_len = u16_at(data, e + 64) as usize;
             if name_len < 2 || name_len > 64 {
@@ -195,10 +198,11 @@ pub fn read_cfb(data: &[u8]) -> Result<Vec<Stream>, String> {
     if let Some(root) = entries.iter().find(|e| e.entry_type == 5) {
         for &sid in &chain(&fat, root.start) {
             let base = 512 + sid as usize * sector_size;
-            if base + sector_size > data.len() {
+            if base >= data.len() {
                 break;
             }
-            mini_stream.extend_from_slice(&data[base..base + sector_size]);
+            let end = (base + sector_size).min(data.len());
+            mini_stream.extend_from_slice(&data[base..end]);
         }
     }
 
@@ -238,10 +242,14 @@ pub fn read_cfb(data: &[u8]) -> Result<Vec<Stream>, String> {
             let mut buf = Vec::with_capacity(size);
             for &sid in &chain(&fat, e.start) {
                 let base = 512 + sid as usize * sector_size;
-                if base + sector_size > data.len() {
+                if base >= data.len() {
                     break;
                 }
-                buf.extend_from_slice(&data[base..base + sector_size]);
+                // Partial last sector: the shell sometimes leaves the tail
+                // sector of a rewritten file short of a full sector; drop
+                // nothing, read what is there.
+                let end = (base + sector_size).min(data.len());
+                buf.extend_from_slice(&data[base..end]);
             }
             buf.truncate(size);
             buf
@@ -636,4 +644,91 @@ fn write_dir_entry(
     buf[e + 76..e + 80].copy_from_slice(&child.to_le_bytes());
     buf[e + 116..e + 120].copy_from_slice(&start.to_le_bytes());
     buf[e + 120..e + 128].copy_from_slice(&size.to_le_bytes());
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// Fill one 128-byte directory entry the way write_dir_entry does.
+    fn dir_entry(buf: &mut [u8], idx: usize, name: &str, etype: u8, start: u32, size: u64) {
+        let e = idx * 128;
+        let mut nb = encode_utf16(name);
+        nb.push(0);
+        nb.push(0);
+        nb.truncate(64);
+        let name_len = nb.len();
+        buf[e..e + name_len].copy_from_slice(&nb);
+        buf[e + 64..e + 66].copy_from_slice(&(name_len as u16).to_le_bytes());
+        buf[e + 66] = etype;
+        buf[e + 67] = 1;
+        buf[e + 68..e + 72].copy_from_slice(&(-1i32).to_le_bytes());
+        buf[e + 72..e + 76].copy_from_slice(&(-1i32).to_le_bytes());
+        buf[e + 76..e + 80].copy_from_slice(&(-1i32).to_le_bytes());
+        buf[e + 116..e + 120].copy_from_slice(&start.to_le_bytes());
+        buf[e + 120..e + 128].copy_from_slice(&size.to_le_bytes());
+    }
+    /// The shell sometimes rewrites a jump list file leaving its last sector
+    /// short of a full sector. The reader must append those partial bytes
+    /// instead of dropping them, or a stream whose chain ends in that sector
+    /// comes back truncated and its DestList fails to parse. Hand-built
+    /// image: header, FAT sector 0, directory sector 1, one big stream over
+    /// sectors 2..=10 whose final sector holds 104 bytes.
+    #[test]
+    fn read_cfb_partial_last_sector() {
+        const SECTOR: usize = 512;
+        let data: Vec<u8> = (0..4200u32).map(|i| (i % 251) as u8).collect();
+        let mut img = vec![0u8; 3 * SECTOR + data.len()];
+        img[0..8].copy_from_slice(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]);
+        img[24..26].copy_from_slice(&0x003Eu16.to_le_bytes());
+        img[26..28].copy_from_slice(&0x0003u16.to_le_bytes());
+        img[28..30].copy_from_slice(&0xFFFEu16.to_le_bytes());
+        img[30..32].copy_from_slice(&9u16.to_le_bytes());
+        img[32..34].copy_from_slice(&6u16.to_le_bytes());
+        img[44..48].copy_from_slice(&1u32.to_le_bytes());
+        img[48..52].copy_from_slice(&1u32.to_le_bytes());
+        img[56..60].copy_from_slice(&4096u32.to_le_bytes());
+        img[60..64].copy_from_slice(&0xFFFFFFFEu32.to_le_bytes());
+        img[68..72].copy_from_slice(&0xFFFFFFFEu32.to_le_bytes());
+        img[76..80].copy_from_slice(&0u32.to_le_bytes());
+        let fat = &mut img[SECTOR..2 * SECTOR];
+        for b in fat.chunks_mut(4) {
+            b.copy_from_slice(&0xFFFFFFFFu32.to_le_bytes());
+        }
+        fat[0..4].copy_from_slice(&0xFFFFFFFDu32.to_le_bytes());
+        fat[4..8].copy_from_slice(&0xFFFFFFFEu32.to_le_bytes());
+        for sid in 2..=9u32 {
+            let off = (sid as usize) * 4;
+            let nxt = (sid + 1).to_le_bytes();
+            fat[off..off + 4].copy_from_slice(&nxt);
+        }
+        fat[40..44].copy_from_slice(&0xFFFFFFFEu32.to_le_bytes());
+        let dir = &mut img[2 * SECTOR..3 * SECTOR];
+        dir_entry(dir, 0, "Root Entry", 5, 0xFFFFFFFE, 0);
+        dir_entry(dir, 1, "Big", 2, 2, data.len() as u64);
+        img[3 * SECTOR..].copy_from_slice(&data);
+        let streams = read_cfb(&img).unwrap();
+        assert_eq!(streams.len(), 1);
+        assert_eq!(streams[0].name, "Big");
+        assert_eq!(streams[0].data, data);
+    }
+    /// write_cfb pads every sector, so cutting bytes off the end leaves the
+    /// directory's last sector partial; the reader must still find every
+    /// entry and return all streams intact.
+    #[test]
+    fn read_cfb_partial_directory_tail() {
+        let big: Vec<u8> = (0..5000u32).map(|i| (i % 251) as u8).collect();
+        let small: Vec<u8> = (0..900u32).map(|i| (i % 7) as u8).collect();
+        let streams = vec![
+            Stream { name: "1".to_string(), data: big.clone() },
+            Stream { name: "2".to_string(), data: small.clone() },
+        ];
+        let mut bytes = write_cfb(&streams, "Root Entry").unwrap();
+        assert_eq!(bytes.len() % 512, 0);
+        bytes.truncate(bytes.len() - 64);
+        let out = read_cfb(&bytes).unwrap();
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].name, "1");
+        assert_eq!(out[0].data, big);
+        assert_eq!(out[1].name, "2");
+        assert_eq!(out[1].data, small);
+    }
 }
