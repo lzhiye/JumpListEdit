@@ -340,6 +340,9 @@ struct EditDialog {
     idx: usize,
     num: u32,
     buf: String,
+    /// Keyboard focus cycle position: 0 = path input, 1 = OK, 2 = Cancel.
+    /// Tab / Shift+Tab move it; persisted so the highlight survives frames.
+    focus: usize,
 }
 
 /// State of the batch path-replacement dialog: one (old, new) prefix rule per row.
@@ -1222,7 +1225,12 @@ impl App {
                 (buf, destlist::entry_number(&e.fixed))
             });
         if let Some((cur, num)) = info {
-            self.edit = Some(EditDialog { idx, num, buf: cur });
+            self.edit = Some(EditDialog {
+                idx,
+                num,
+                buf: cur,
+                focus: 0,
+            });
         }
     }
 
@@ -2470,22 +2478,65 @@ impl eframe::App for App {
             let mut new_buf = ed.buf.clone();
             let mut ok = false;
             let mut cancel = false;
+            // Keyboard navigation: Tab cycles [input, OK, Cancel], Shift+Tab
+            // goes backwards, Enter confirms, Esc cancels. The focused widget
+            // gets a highlight outline and egui keyboard focus so typing goes
+            // to the input and Space activates a focused button.
+            let mut focus = ed.focus;
             egui::Window::new(t.dlg_edit_title)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .resizable(false)
                 .collapsible(false)
                 .show(ui.ctx(), |ui| {
-                    ui.label(tr(&t.dlg_entry_num, &[&ed.num]));
-                    ui.add(egui::TextEdit::singleline(&mut new_buf).desired_width(560.0));
-                    ui.colored_label(egui::Color32::GRAY, t.dlg_edit_hint);
-                    ui.horizontal(|ui| {
-                        if ui.button(t.dlg_ok).clicked() {
-                            ok = true;
+                    ui.input(|i| {
+                        if i.key_pressed(egui::Key::Tab) {
+                            focus = if i.modifiers.shift {
+                                (focus + 2) % 3
+                            } else {
+                                (focus + 1) % 3
+                            };
                         }
-                        if ui.button(t.dlg_cancel).clicked() {
+                        if i.key_pressed(egui::Key::Escape) {
                             cancel = true;
                         }
                     });
+                    ui.label(tr(&t.dlg_entry_num, &[&ed.num]));
+                    let text_resp =
+                        ui.add(egui::TextEdit::singleline(&mut new_buf).desired_width(560.0));
+                    ui.colored_label(egui::Color32::GRAY, t.dlg_edit_hint);
+                    let (ok_resp, cancel_resp) = ui
+                        .horizontal(|ui| {
+                            let ok_resp = ui.button(t.dlg_ok);
+                            let cancel_resp = ui.button(t.dlg_cancel);
+                            (ok_resp, cancel_resp)
+                        })
+                        .inner;
+                    match focus {
+                        0 => text_resp.request_focus(),
+                        1 => ok_resp.request_focus(),
+                        _ => cancel_resp.request_focus(),
+                    }
+                    if ok_resp.clicked() {
+                        ok = true;
+                    }
+                    if cancel_resp.clicked() {
+                        cancel = true;
+                    }
+                    if ui.input(|i| i.key_pressed(egui::Key::Enter)) && focus != 2 {
+                        ok = true;
+                    }
+                    let fr = match focus {
+                        0 => text_resp.rect,
+                        1 => ok_resp.rect,
+                        _ => cancel_resp.rect,
+                    };
+                    ui.painter().rect(
+                        fr.expand(2.0),
+                        4.0,
+                        egui::Color32::TRANSPARENT,
+                        egui::Stroke::new(1.5, egui::Color32::from_rgb(90, 160, 240)),
+                        egui::StrokeKind::Outside,
+                    );
                 });
             if ok {
                 self.confirm_edit(new_buf);
@@ -2496,6 +2547,7 @@ impl eframe::App for App {
                 // survives into the next frame (egui is immediate mode; a fresh
                 // local buffer each frame would otherwise discard the input).
                 doc_ed.buf = new_buf;
+                doc_ed.focus = focus;
             }
         }
 
