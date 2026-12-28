@@ -7,6 +7,7 @@
 ## 项目位置与技术栈
 
 - 代码：E:\Rust Projects\JumpListEdit（Rust edition 2024；GUI 用 eframe 0.38 + rfd 0.18；依赖仅 eframe/rfd/chrono，无 LNK 解析库，格式全部手写手术）
+- Git 仓库已初始化（2026-12-28）；约定：较大修改完成后必须 git commit 提交版本
 - 发布二进制：target\release\JumpListEdit.exe；配置目录 %APPDATA%\JumpListEdit（首启自动迁移旧 %APPDATA%\jledit 设置）
 - 测试夹具在项目 test\ 目录（CARGO_MANIFEST_DIR 相对定位）；辅助脚本在 E:\jumplist-tools\test\（lnkdump.js、lnkparse.js、cfb_dump.js、lnkpatch 等，Node v24.14.0）
 - 实时跳转列表示例：C:\Users\lzhiy\AppData\Roaming\Microsoft\Windows\Recent\AutomaticDestinations\dfd251bedf84a8f9.automaticDestinations-ms
