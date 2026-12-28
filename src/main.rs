@@ -353,6 +353,11 @@ struct BatchDialog {
     /// contributes 3 stops (old input, new input, delete button), followed
     /// by add-rule, OK and Cancel.
     focus: usize,
+    /// Whether egui keyboard focus has been pushed to the focused control
+    /// at least once. Focus is forced only on Tab moves and on the first
+    /// frame; afterwards the control that actually holds egui focus drives
+    /// the index, so mouse clicks move focus freely.
+    focus_set: bool,
 }
 
 /// What the status bar is currently showing. The kind and the raw
@@ -1499,6 +1504,7 @@ impl App {
         self.batch = Some(BatchDialog {
             rules: vec![(suggestion, String::new())],
             focus: 0,
+            focus_set: false,
         });
     }
 
@@ -2582,6 +2588,12 @@ impl eframe::App for App {
                 .as_ref()
                 .map(|b| b.focus.min(total - 1))
                 .unwrap_or(0);
+            let mut focus_set = self
+                .batch
+                .as_ref()
+                .map(|b| b.focus_set)
+                .unwrap_or(false);
+            let mut tab_moved = false;
             egui::Window::new(self.t.dlg_batch_title)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .resizable(true)
@@ -2589,6 +2601,7 @@ impl eframe::App for App {
                 .show(ui.ctx(), |ui| {
                     ui.input(|i| {
                         if i.key_pressed(egui::Key::Tab) {
+                            tab_moved = true;
                             focus = if i.modifiers.shift {
                                 (focus + total - 1) % total
                             } else {
@@ -2639,40 +2652,33 @@ impl eframe::App for App {
                             (ok_resp, cancel_resp)
                         })
                         .inner;
-                    // Give egui keyboard focus to the focused control and
-                    // remember its rect for the highlight outline.
-                    let fr = if focus < n_rows * 3 {
-                        let ri = focus / 3;
-                        match focus % 3 {
-                            0 => {
-                                row_resps[ri].0.request_focus();
-                                row_resps[ri].0.rect
-                            }
-                            1 => {
-                                row_resps[ri].1.request_focus();
-                                row_resps[ri].1.rect
-                            }
-                            _ => {
-                                row_resps[ri].2.request_focus();
-                                row_resps[ri].2.rect
-                            }
+                    // Focus handling: egui keyboard focus is pushed only on
+                    // Tab moves and on the first frame. Afterwards the
+                    // control that actually holds egui focus drives the
+                    // index, so mouse clicks move focus between controls
+                    // without being stolen back every frame.
+                    let mut targets: Vec<(usize, egui::Response)> = Vec::new();
+                    for (ri, (o, n, d)) in row_resps.iter().enumerate() {
+                        targets.push((ri * 3, o.clone()));
+                        targets.push((ri * 3 + 1, n.clone()));
+                        targets.push((ri * 3 + 2, d.clone()));
+                    }
+                    targets.push((n_rows * 3, add_resp.clone()));
+                    targets.push((ok_idx, ok_resp.clone()));
+                    targets.push((n_rows * 3 + 2, cancel_resp.clone()));
+                    if tab_moved || !focus_set {
+                        if let Some((_, r)) = targets.iter().find(|(i, _)| *i == focus) {
+                            r.request_focus();
                         }
-                    } else {
-                        match focus - n_rows * 3 {
-                            0 => {
-                                add_resp.request_focus();
-                                add_resp.rect
-                            }
-                            1 => {
-                                ok_resp.request_focus();
-                                ok_resp.rect
-                            }
-                            _ => {
-                                cancel_resp.request_focus();
-                                cancel_resp.rect
-                            }
-                        }
-                    };
+                        focus_set = true;
+                    } else if let Some((i, _)) = targets.iter().find(|(_, r)| r.has_focus()) {
+                        focus = *i;
+                    }
+                    let fr = targets
+                        .iter()
+                        .find(|(i, _)| *i == focus)
+                        .map(|(_, r)| r.rect)
+                        .unwrap_or(egui::Rect::ZERO);
                     if ok_resp.clicked() {
                         ok = true;
                     }
@@ -2709,6 +2715,7 @@ impl eframe::App for App {
                 if let Some(b) = self.batch.as_mut() {
                     b.rules = rules;
                     b.focus = focus;
+                    b.focus_set = focus_set;
                 }
             }
         }
