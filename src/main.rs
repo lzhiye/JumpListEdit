@@ -343,6 +343,11 @@ struct EditDialog {
     /// Keyboard focus cycle position: 0 = path input, 1 = OK, 2 = Cancel.
     /// Tab / Shift+Tab move it; persisted so the highlight survives frames.
     focus: usize,
+    /// Whether egui keyboard focus has been pushed to the focused control
+    /// at least once. Focus is forced only on Tab moves and on the first
+    /// frame; afterwards the control that actually holds egui focus drives
+    /// the index, so mouse clicks move focus freely.
+    focus_set: bool,
 }
 
 /// State of the batch path-replacement dialog: one (old, new) prefix rule per row.
@@ -1239,6 +1244,7 @@ impl App {
                 num,
                 buf: cur,
                 focus: 0,
+                focus_set: false,
             });
         }
     }
@@ -2494,6 +2500,8 @@ impl eframe::App for App {
             // gets a highlight outline and egui keyboard focus so typing goes
             // to the input and Space activates a focused button.
             let mut focus = ed.focus;
+            let mut focus_set = ed.focus_set;
+            let mut tab_moved = false;
             egui::Window::new(t.dlg_edit_title)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .resizable(false)
@@ -2501,6 +2509,7 @@ impl eframe::App for App {
                 .show(ui.ctx(), |ui| {
                     ui.input(|i| {
                         if i.key_pressed(egui::Key::Tab) {
+                            tab_moved = true;
                             focus = if i.modifiers.shift {
                                 (focus + 2) % 3
                             } else {
@@ -2522,10 +2531,42 @@ impl eframe::App for App {
                             (ok_resp, cancel_resp)
                         })
                         .inner;
-                    match focus {
-                        0 => text_resp.request_focus(),
-                        1 => ok_resp.request_focus(),
-                        _ => cancel_resp.request_focus(),
+                    // Focus handling mirrors the batch dialog: egui focus is
+                    // pushed only on Tab moves and on the first frame;
+                    // afterwards the widget that actually holds focus drives
+                    // the index, so mouse clicks move focus freely. egui's
+                    // built-in Tab traversal is suppressed with a focus-lock
+                    // filter so its give_to_next / widget_next_frame
+                    // bookkeeping cannot fight request_focus and desync the
+                    // highlight from the real focus when the cycle wraps.
+                    let targets: [(usize, egui::Response); 3] = [
+                        (0, text_resp.clone()),
+                        (1, ok_resp.clone()),
+                        (2, cancel_resp.clone()),
+                    ];
+                    if tab_moved || !focus_set {
+                        if let Some((_, r)) = targets.iter().find(|(i, _)| *i == focus) {
+                            r.request_focus();
+                        }
+                        focus_set = true;
+                    } else if let Some((i, _)) = targets.iter().find(|(_, r)| r.has_focus()) {
+                        focus = *i;
+                    }
+                    if let Some(lock_id) =
+                        targets.iter().find_map(|(_, r)| r.has_focus().then_some(r.id))
+                    {
+                        ui.memory_mut(|m| {
+                            m.set_focus_lock_filter(
+                                lock_id,
+                                egui::EventFilter {
+                                    tab: true,
+                                    horizontal_arrows: true,
+                                    vertical_arrows: true,
+                                    escape: true,
+                                    ..Default::default()
+                                },
+                            )
+                        });
                     }
                     if ok_resp.clicked() {
                         ok = true;
@@ -2559,6 +2600,7 @@ impl eframe::App for App {
                 // local buffer each frame would otherwise discard the input).
                 doc_ed.buf = new_buf;
                 doc_ed.focus = focus;
+                doc_ed.focus_set = focus_set;
             }
         }
 
@@ -2673,6 +2715,26 @@ impl eframe::App for App {
                         focus_set = true;
                     } else if let Some((i, _)) = targets.iter().find(|(_, r)| r.has_focus()) {
                         focus = *i;
+                    }
+                    // Suppress egui's built-in Tab/arrow traversal on the
+                    // widget that holds focus: its give_to_next bookkeeping
+                    // fights our request_focus and can desync the highlight
+                    // from the real focus when the cycle wraps around.
+                    if let Some(lock_id) =
+                        targets.iter().find_map(|(_, r)| r.has_focus().then_some(r.id))
+                    {
+                        ui.memory_mut(|m| {
+                            m.set_focus_lock_filter(
+                                lock_id,
+                                egui::EventFilter {
+                                    tab: true,
+                                    horizontal_arrows: true,
+                                    vertical_arrows: true,
+                                    escape: true,
+                                    ..Default::default()
+                                },
+                            )
+                        });
                     }
                     let fr = targets
                         .iter()
