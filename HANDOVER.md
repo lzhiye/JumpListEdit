@@ -86,6 +86,7 @@
 - 12-28 深夜（续9）：修复对话框焦点循环回绕后高亮与真实焦点脱节的问题——egui 0.38 自带 Tab/方向键焦点遍历（begin_pass 按持焦控件 EventFilter 决定方向，释放焦点置 give_to_next 交下一个 interested_in_focus 控件接管；Shift+Tab 经 widget_next_frame 下帧生效），与我们的 request_focus 打架：批量对话框从取消回绕到旧文本框时 give_to_next 残留，下一帧被新文本框抢走焦点（高亮在旧框但光标/输入在新框）；编辑对话框 Shift+Tab 回绕时 widget_next_frame 覆盖 request_focus。修复：每帧对实际持焦控件 set_focus_lock_filter(tab/方向键/escape 全 true) 压制内置遍历（TextEdit 自身每帧会重设锁，必须在其布局后设置）；编辑对话框升级为边沿触发+has_focus 同步模式（EditDialog.focus_set）。GUI 实测：批量对话框 Tab 6 次回绕输入正常、编辑对话框 Tab 3 次回绕输入正常、Esc 取消不提交。
 - 12-28 深夜（续10）：修复编辑/批量对话框打开时光标停留在旧位置的问题——egui TextEdit 状态（含光标字符位置）按控件 id 持久化，未显式指定 id 时用 next_auto_id（按界面布局位置生成），对话框每次打开布局相同→同一 id→上次点击/输入的光标位置被恢复；cursor_at_end（默认开）只在无历史光标状态时生效（events 里 state.cursor.range(galley).unwrap_or(default)）。修复：App 增加 dlg_seq 计数器，open_edit/open_batch_fix 各 +1，输入框显式 .id(ui.make_persistent_id((salt, dlg_seq[, ri])))，每次打开获得全新状态，光标默认回到文末。注意 egui 0.38 的 Id::new 已弃用（提示用 Id::unique/IdSalt::new），用 make_persistent_id 替代；TextEdit 自身每帧会用 builder 的 event_filter 重设 focus lock，锁过滤器必须在其布局之后设置。GUI 实测：中部点光标→关闭→重开，光标回到文末。
 - 12-28 深夜（续11）：编辑路径对话框加宽——输入框 desired_width 560→1120，并给编辑对话框 Window 加 .default_width(1160.0)。根因：egui 新窗口首帧 sizing pass 以默认尺寸 340x420 起算，TextEdit 的 desired_width 被 at_most(available_width) 钳制（text_edit/builder.rs），输入框实际仅 ~333px 且窗口宽随内容锁定；批量对话框此前已用 default_width(680.0) 同理规避。像素实测输入框 1127px（含描边），deepseek-harness 长路径完整显示；GUI 验证通过，cargo test 17 项全过。
+- 12-28 深夜（续12）：项目发布到 GitHub 公开仓库 https://github.com/lzhiye/JumpListEdit（remote origin 已配置，master 分支已推送并建立跟踪；推送凭据来自 Windows 凭据管理器中 gh CLI 条目，令牌未落盘未回显）。
 
 ## 可选方向
 
