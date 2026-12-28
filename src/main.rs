@@ -349,6 +349,10 @@ struct EditDialog {
 #[derive(Clone)]
 struct BatchDialog {
     rules: Vec<(String, String)>,
+    /// Keyboard focus index into the visual Tab order: each rule row
+    /// contributes 3 stops (old input, new input, delete button), followed
+    /// by add-rule, OK and Cancel.
+    focus: usize,
 }
 
 /// What the status bar is currently showing. The kind and the raw
@@ -1494,6 +1498,7 @@ impl App {
         };
         self.batch = Some(BatchDialog {
             rules: vec![(suggestion, String::new())],
+            focus: 0,
         });
     }
 
@@ -2563,42 +2568,129 @@ impl eframe::App for App {
                 .as_ref()
                 .map(|b| b.rules.clone())
                 .unwrap_or_default();
+            // Keyboard navigation mirrors the edit dialog: Tab cycles through
+            // the visual order [row old, row new, row delete, ..., add, OK,
+            // Cancel], Shift+Tab goes backwards, Enter applies (except when
+            // focus sits on a delete/add/cancel button, which keep their own
+            // keyboard activation), Esc cancels. The focused widget gets a
+            // highlight outline and egui keyboard focus.
+            let n_rows = rules.len();
+            let total = n_rows * 3 + 3;
+            let ok_idx = n_rows * 3 + 1;
+            let mut focus = self
+                .batch
+                .as_ref()
+                .map(|b| b.focus.min(total - 1))
+                .unwrap_or(0);
             egui::Window::new(self.t.dlg_batch_title)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .resizable(true)
                 .default_width(680.0)
                 .show(ui.ctx(), |ui| {
+                    ui.input(|i| {
+                        if i.key_pressed(egui::Key::Tab) {
+                            focus = if i.modifiers.shift {
+                                (focus + total - 1) % total
+                            } else {
+                                (focus + 1) % total
+                            };
+                        }
+                        if i.key_pressed(egui::Key::Escape) {
+                            cancel = true;
+                        }
+                    });
                     ui.colored_label(egui::Color32::GRAY, self.t.dlg_batch_hint);
                     ui.separator();
                     ui.colored_label(
                         egui::Color32::GRAY,
                         format!("{} → {}", self.t.th_old_prefix, self.t.th_new_prefix),
                     );
-                    for ri in 0..rules.len() {
-                        ui.horizontal(|ui| {
-                            ui.add(
-                                egui::TextEdit::singleline(&mut rules[ri].0).desired_width(270.0),
-                            );
-                            ui.label("→");
-                            ui.add(
-                                egui::TextEdit::singleline(&mut rules[ri].1).desired_width(270.0),
-                            );
-                            if ui.button(self.t.batch_del_rule).clicked() {
-                                remove = Some(ri);
-                            }
-                        });
+                    let mut row_resps: Vec<(egui::Response, egui::Response, egui::Response)> =
+                        Vec::new();
+                    for ri in 0..n_rows {
+                        let (old_resp, new_resp, del_resp) = ui
+                            .horizontal(|ui| {
+                                let old_resp = ui.add(
+                                    egui::TextEdit::singleline(&mut rules[ri].0)
+                                        .desired_width(270.0),
+                                );
+                                ui.label("→");
+                                let new_resp = ui.add(
+                                    egui::TextEdit::singleline(&mut rules[ri].1)
+                                        .desired_width(270.0),
+                                );
+                                let del_resp = ui.button(self.t.batch_del_rule);
+                                (old_resp, new_resp, del_resp)
+                            })
+                            .inner;
+                        if del_resp.clicked() {
+                            remove = Some(ri);
+                        }
+                        row_resps.push((old_resp, new_resp, del_resp));
                     }
-                    if ui.button(self.t.batch_add_rule).clicked() {
+                    let add_resp = ui.button(self.t.batch_add_rule);
+                    if add_resp.clicked() {
                         add_rule = true;
                     }
-                    ui.horizontal(|ui| {
-                        if ui.button(self.t.dlg_ok).clicked() {
-                            ok = true;
+                    let (ok_resp, cancel_resp) = ui
+                        .horizontal(|ui| {
+                            let ok_resp = ui.button(self.t.dlg_ok);
+                            let cancel_resp = ui.button(self.t.dlg_cancel);
+                            (ok_resp, cancel_resp)
+                        })
+                        .inner;
+                    // Give egui keyboard focus to the focused control and
+                    // remember its rect for the highlight outline.
+                    let fr = if focus < n_rows * 3 {
+                        let ri = focus / 3;
+                        match focus % 3 {
+                            0 => {
+                                row_resps[ri].0.request_focus();
+                                row_resps[ri].0.rect
+                            }
+                            1 => {
+                                row_resps[ri].1.request_focus();
+                                row_resps[ri].1.rect
+                            }
+                            _ => {
+                                row_resps[ri].2.request_focus();
+                                row_resps[ri].2.rect
+                            }
                         }
-                        if ui.button(self.t.dlg_cancel).clicked() {
-                            cancel = true;
+                    } else {
+                        match focus - n_rows * 3 {
+                            0 => {
+                                add_resp.request_focus();
+                                add_resp.rect
+                            }
+                            1 => {
+                                ok_resp.request_focus();
+                                ok_resp.rect
+                            }
+                            _ => {
+                                cancel_resp.request_focus();
+                                cancel_resp.rect
+                            }
                         }
-                    });
+                    };
+                    if ok_resp.clicked() {
+                        ok = true;
+                    }
+                    if cancel_resp.clicked() {
+                        cancel = true;
+                    }
+                    if ui.input(|i| i.key_pressed(egui::Key::Enter))
+                        && (focus < n_rows * 3 || focus == ok_idx)
+                    {
+                        ok = true;
+                    }
+                    ui.painter().rect(
+                        fr.expand(2.0),
+                        4.0,
+                        egui::Color32::TRANSPARENT,
+                        egui::Stroke::new(1.5, egui::Color32::from_rgb(90, 160, 240)),
+                        egui::StrokeKind::Outside,
+                    );
                 });
             if ok {
                 self.apply_batch_rules(rules);
@@ -2616,6 +2708,7 @@ impl eframe::App for App {
                 }
                 if let Some(b) = self.batch.as_mut() {
                     b.rules = rules;
+                    b.focus = focus;
                 }
             }
         }
