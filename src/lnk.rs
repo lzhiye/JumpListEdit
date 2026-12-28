@@ -17,11 +17,14 @@
 //!
 //! Item sizes, the IDList total, the BEEF0004 block size and the LinkInfo
 //! size are adjusted accordingly. Everything else - the header's target
-//! metadata, the volume ID, Tracker/PropertyStore blocks - is copied
-//! unchanged. A move to another directory on the same volume renames the
-//! IDList's directory items onto the new path's components; moves to a
-//! shallower directory drop the trailing items and deeper moves
-//! synthesize the extra items by cloning an existing directory item.
+//! metadata and the Tracker/PropertyStore blocks - is copied unchanged. A
+//! move to another directory on the same volume renames the IDList's
+//! directory items onto the new path's components; moves to a shallower
+//! directory drop the trailing items and deeper moves synthesize the extra
+//! items by cloning an existing directory item. A move to another drive
+//! also rewrites the volume identity - the IDList volume item's drive
+//! letter and the LinkInfo VolumeID's drive type and serial number -
+//! because the shell resolves the target through them, not the strings.
 //!
 //! The IDList item is located by its BEEF0004 long name first, then by the
 //! 8.3 short name the shell reports for the old path (some files are stored
@@ -61,6 +64,17 @@ unsafe extern "system" {
         lpsz_short_path: *mut u16,
         cch_buffer: u32,
     ) -> u32;
+    fn GetVolumeInformationW(
+        root_path_name: *const u16,
+        volume_name_buffer: *mut u16,
+        volume_name_buffer_size: u32,
+        serial_number: *mut u32,
+        maximum_component_length: *mut u32,
+        file_system_flags: *mut u32,
+        file_system_name_buffer: *mut u16,
+        file_system_name_buffer_size: u32,
+    ) -> i32;
+    fn GetDriveTypeW(root_path_name: *const u16) -> u32;
 }
 
 /// The system ANSI code page (936/GBK on Chinese Windows).
@@ -989,6 +1003,21 @@ pub fn rename_target(
     result.extend_from_slice(&new_li);
     result.extend_from_slice(&out[li_at + lis..]); // tail (tracker, property store, terminal)
 
+    // Cross-drive move: the shell resolves the target through the link's
+    // volume identity, so the IDList volume item letter and the VolumeID
+    // drive type/serial must follow the new drive, or the link keeps
+    // opening on the old volume.
+    let drive_swapped = match (drive_root(&old_dir), drive_root(&new_dir)) {
+        (Some(o), Some(n)) => !o.eq_ignore_ascii_case(n),
+        _ => false,
+    };
+    let result = if drive_swapped {
+        let volume = drive_root(&new_dir).and_then(drive_identity);
+        rewrite_volume_identity(&result, new_path, volume).unwrap_or(result)
+    } else {
+        result
+    };
+
     // ------------------------------------------------------- self-check
     let exp_dirs: Option<&[String]> = if comps_differ {
         Some(&new_comps)
@@ -1317,6 +1346,166 @@ pub fn link_volume_serial(lnk: &[u8]) -> Option<u32> {
     Some(u32_at(lnk, li_at + vol_off + 8).ok()?)
 }
 
+/// The drive root (X:) of a path when it carries one; None for UNC paths
+/// and references without a drive letter.
+fn drive_root(p: &str) -> Option<&str> {
+    let b = p.as_bytes();
+    if b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic() {
+        Some(&p[..2])
+    } else {
+        None
+    }
+}
+
+/// The volume serial number and drive type of a drive root like E:,
+/// queried with GetVolumeInformationW and GetDriveTypeW. None when the
+/// drive does not exist or cannot be queried.
+fn drive_identity(root: &str) -> Option<(u32, u32)> {
+    let mut units: Vec<u16> = root.encode_utf16().collect();
+    units.push(0x5c); // trailing backslash
+    units.push(0);
+    unsafe {
+        let mut serial = 0u32;
+        let ok = GetVolumeInformationW(
+            units.as_ptr(),
+            std::ptr::null_mut(),
+            0,
+            &mut serial,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            0,
+        );
+        if ok == 0 {
+            return None;
+        }
+        Some((serial, GetDriveTypeW(units.as_ptr())))
+    }
+}
+
+/// The absolute offset of the LinkInfo VolumeID block when present. Its
+/// head carries the block size, the drive type at +4 and the volume
+/// serial at +8 - the identity the shell resolves the target through.
+fn volume_id_at(lnk: &[u8]) -> Option<usize> {
+    if lnk.len() < 0x4c {
+        return None;
+    }
+    if u32_at(lnk, 0).ok()? != 0x4c {
+        return None;
+    }
+    let flags = u32_at(lnk, 0x14).ok()?;
+    let mut idl_total = 0usize;
+    if flags & 0x1 != 0 {
+        let total = u16_at(lnk, 0x4c).ok()? as usize;
+        if 0x4e + total > lnk.len() {
+            return None;
+        }
+        idl_total = total;
+    }
+    if flags & 0x2 == 0 {
+        return None;
+    }
+    let li_at = 0x4e + idl_total;
+    if li_at + 0x1c > lnk.len() {
+        return None;
+    }
+    let lis = u32_at(lnk, li_at).ok()? as usize;
+    if u32_at(lnk, li_at + 4).ok()? != 0x1c || lis < 0x1c || li_at + lis > lnk.len() {
+        return None;
+    }
+    if u32_at(lnk, li_at + 8).ok()? & 0x1 == 0 {
+        return None; // LinkInfo carries no VolumeID block
+    }
+    let vol_off = u32_at(lnk, li_at + 12).ok()? as usize;
+    if vol_off == 0 || vol_off + 12 > lis {
+        return None;
+    }
+    Some(li_at + vol_off)
+}
+
+/// Rewrite the link's volume identity onto the drive of new_path.
+///
+/// The shell opens the link target through the volume identity rather
+/// than the path strings: the LinkInfo VolumeID's drive type and serial
+/// number, and the IDList volume item's drive letter (a class 0x2N item
+/// storing the X:\ root). A drive-letter edit that only rewrites the
+/// strings leaves both on the old volume, so the taskbar keeps
+/// resolving the target there. The volume item letter is rewritten when
+/// it differs from the new drive; the VolumeID serial and type follow
+/// when the new drive's queried serial differs from the recorded one.
+/// Returns None when there is nothing to do.
+fn rewrite_volume_identity(
+    lnk: &[u8],
+    new_path: &str,
+    volume: Option<(u32, u32)>,
+) -> Option<Vec<u8>> {
+    let root = drive_root(new_path)?;
+    let new_letter = root.as_bytes()[0];
+    let hs = u32_at(lnk, 0).ok()? as usize;
+    if hs != 0x4c {
+        return None;
+    }
+    let flags = u32_at(lnk, 0x14).ok()?;
+    let mut out = lnk.to_vec();
+    let mut changed = false;
+
+    // IDList volume item: the drive letter byte.
+    if flags & 0x1 != 0 {
+        if let Ok(idl_total) = u16_at(&out, hs) {
+            let idl_total = idl_total as usize;
+            if hs + 2 + idl_total <= out.len() {
+                let idl_end = hs + 2 + idl_total;
+                let mut p = hs + 2;
+                while p + 2 <= idl_end {
+                    if idl_end - p == 2 && u16_at(&out, p).ok()? == 0 {
+                        break;
+                    }
+                    let isz = u16_at(&out, p).ok()? as usize;
+                    if isz < 2 || p + isz > idl_end {
+                        break;
+                    }
+                    // Volume item storing the X:\ root (shell class 0x2N).
+                    if isz >= 6 {
+                        let c = out[p + 2];
+                        if c >= 0x20
+                            && c <= 0x2f
+                            && out[p + 3].is_ascii_alphabetic()
+                            && out[p + 4] == b':'
+                            && out[p + 5] == b'\\'
+                            && out[p + 3].to_ascii_lowercase() != new_letter.to_ascii_lowercase()
+                        {
+                            out[p + 3] = new_letter;
+                            changed = true;
+                        }
+                    }
+                    p += isz;
+                }
+            }
+        }
+    }
+
+    // LinkInfo VolumeID: drive type and serial number.
+    if let Some((new_serial, new_dtype)) = volume {
+        if new_serial != 0 {
+            if let Some(old_serial) = link_volume_serial(&out) {
+                if new_serial != old_serial {
+                    if let Some(v) = volume_id_at(&out) {
+                        out[v + 4..v + 8].copy_from_slice(&new_dtype.to_le_bytes());
+                        out[v + 8..v + 12].copy_from_slice(&new_serial.to_le_bytes());
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+
+    if changed {
+        Some(out)
+    } else {
+        None
+    }
+}
+
 /// Number of directory items (class 0x3N with bit 0 set) in the link's
 /// IDList. None when the link carries no parseable IDList.
 fn dir_item_count(lnk: &[u8]) -> Option<usize> {
@@ -1356,9 +1545,11 @@ fn dir_item_count(lnk: &[u8]) -> Option<usize> {
 
 /// Rename the link's target to new_path. Same-directory renames patch the
 /// file item; a move to another directory additionally renames the IDList's
-/// directory items and synthesizes items for extra path levels (same volume
-/// only - the caller gates cross-volume edits). Returns the patched stream
-/// bytes, or Ok(None) when nothing about the target changes.
+/// directory items and synthesizes items for extra path levels; a move to
+/// another drive rewrites the volume identity (the IDList volume item's
+/// drive letter and the VolumeID's drive type/serial) so the shell
+/// resolves the target on the new drive. Returns the patched stream bytes,
+/// or Ok(None) when nothing about the target changes.
 pub fn sync_stream_target(
     lnk: &[u8],
     new_path: &str,
@@ -1513,6 +1704,73 @@ mod tests {
             current_target(&patched_deep).expect("target reads back"),
             deeper
         );
+    }
+
+    /// Cross-drive move: the shell resolves the target through the link's
+    /// volume identity, so the IDList volume item letter and the VolumeID
+    /// drive type/serial must follow the new drive. A string-only edit
+    /// leaves them on the old volume and the taskbar keeps showing the
+    /// old drive letter (the E:\game -> D:\game regression of 12-28).
+    #[test]
+    fn cross_drive_move_rewrites_volume_identity() {
+        let fixture = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/test/lnk_cad_sample.lnk"));
+        let Ok(sample) = std::fs::read(fixture) else {
+            eprintln!("fixture missing, skipping");
+            return;
+        };
+        let cur = current_target(&sample).expect("current_target");
+        assert_eq!(cur, r"E:\CAD\1.log", "fixture target: {cur}");
+        let old_serial = link_volume_serial(&sample).expect("fixture volume serial");
+        let swapped = r"D:\CAD\1.log";
+        let patched = sync_stream_target(&sample, swapped, &tstr())
+            .expect("drive change")
+            .expect("patched bytes");
+        assert_eq!(current_target(&patched).expect("target reads back"), swapped);
+        assert_eq!(volume_letters(&patched), vec![b'D'], "IDList volume item letter");
+        if let Some((d_serial, d_dtype)) = drive_identity("D:") {
+            let v = volume_id_at(&patched).expect("volume id offset");
+            assert_eq!(u32_at(&patched, v + 4).expect("drive type"), d_dtype);
+            assert_eq!(link_volume_serial(&patched).expect("serial"), d_serial);
+        } else {
+            eprintln!("D: not queryable, skipping serial assertion");
+        }
+        // A same-drive rename must leave the volume identity untouched.
+        let same_drive = sync_stream_target(&sample, r"E:\CAD\2.log", &tstr())
+            .expect("same-drive rename")
+            .expect("patched bytes");
+        assert_eq!(link_volume_serial(&same_drive).expect("serial"), old_serial);
+        assert_eq!(volume_letters(&same_drive), vec![b'E']);
+        // Moving back to the old drive restores its recorded serial.
+        let back = sync_stream_target(&patched, &cur, &tstr())
+            .expect("move back")
+            .expect("patched bytes");
+        assert_eq!(current_target(&back).expect("target reads back"), cur);
+        if let Some((e_serial, _)) = drive_identity("E:") {
+            assert_eq!(link_volume_serial(&back).expect("serial restored"), e_serial);
+        }
+    }
+
+    /// The drive letters of the IDList's volume items (class 0x2N).
+    fn volume_letters(lnk: &[u8]) -> Vec<u8> {
+        let hs = u32_at(lnk, 0).expect("hs") as usize;
+        let idl_total = u16_at(lnk, hs).expect("idl total") as usize;
+        let idl_end = hs + 2 + idl_total;
+        let mut out = Vec::new();
+        let mut p = hs + 2;
+        while p + 2 <= idl_end {
+            if idl_end - p == 2 && u16_at(lnk, p).expect("term") == 0 {
+                break;
+            }
+            let isz = u16_at(lnk, p).expect("isz") as usize;
+            if isz < 2 || p + isz > idl_end {
+                break;
+            }
+            if lnk[p + 2] >= 0x20 && lnk[p + 2] <= 0x2f && isz >= 6 {
+                out.push(lnk[p + 3]);
+            }
+            p += isz;
+        }
+        out
     }
 
     /// Share-style link (LocalBasePath carries only the base directory):
