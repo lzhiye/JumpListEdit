@@ -2,6 +2,8 @@
 
 **中文** | [English](#english)
 
+![JumpListEdit](assets/screenshot.png)
+
 ## 中文
 
 Windows 跳转列表（Jump List）编辑工具：解析并编辑跳转列表文件（.ms）中的 DestList 数据，保存时同步修复对应编号 .lnk 流的目标路径。解决「程序被移动、改名或更换盘符后，任务栏右键菜单里的条目点击失效」的问题。
