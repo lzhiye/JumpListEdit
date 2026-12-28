@@ -1,0 +1,72 @@
+> 2026-12-28 晚精简重写：删去已解决的 Bug 叙事与验证日记，只保留仍然有效的功能状态与格式经验。
+
+# JumpListEdit 跳转列表编辑工具 — 交接摘要
+
+> 用途：把本摘要整体粘贴进新会话的第一条消息，即可无缝接手。
+
+## 项目位置与技术栈
+
+- 代码：E:\Rust Projects\JumpListEdit（Rust edition 2024；GUI 用 eframe 0.38 + rfd 0.18；依赖仅 eframe/rfd/chrono，无 LNK 解析库，格式全部手写手术）
+- 发布二进制：target\release\JumpListEdit.exe；配置目录 %APPDATA%\JumpListEdit（首启自动迁移旧 %APPDATA%\jledit 设置）
+- 测试夹具在项目 test\ 目录（CARGO_MANIFEST_DIR 相对定位）；辅助脚本在 E:\jumplist-tools\test\（lnkdump.js、lnkparse.js、cfb_dump.js、lnkpatch 等，Node v24.14.0）
+- 实时跳转列表示例：C:\Users\lzhiy\AppData\Roaming\Microsoft\Windows\Recent\AutomaticDestinations\dfd251bedf84a8f9.automaticDestinations-ms
+
+## 源码结构
+
+- src/cfb.rs：CFB/OLE 复合文件读写（read_cfb / write_cfb，重建合法红黑树目录）
+- src/destlist.rs：DestList 解析与 set_path
+- src/lnk.rs（核心）：LNK 流目标手术——rename_target（变长改名 + 目录项手术/合成 + verify 自检）、current_target（LinkInfo LocalBasePath 优先，IDList 短名兜底）、sync_stream_target（统一入口，目录链一致性预检）
+- src/main.rs：FileDoc、save_doc、confirm_edit、remove_entry_and_stream、sync_custom_destinations、crosses_volume 守卫、批量修改、knownfolder 解析、灰色条目显示
+- src/apps.rs、src/i18n.rs、src/settings.rs
+
+## 当前功能状态（无遗留待办）
+
+- 设计原则（用户拍板）：编辑必须同步修改 .ms 内对应编号 .lnk 流，绝不允许静默跳过；曾实装过「更深层静默跳过」，已被撤销。
+- save_doc 流程：备份 .bak（存在不覆盖）→ 重写 DestList → 应用 pending_renames 三元组（条目号,旧路径,新路径）同步各 LNK 流 → write_cfb → 就地写回 → sync_custom_destinations 同步 sibling 固定项文件（存在才处理）。返回 (bak 路径, 警告列表)。
+- .lnk 同步能力（lnk.rs，均经用户实测或回归测试）：同目录改名、盘符变化（IDList 父项标识是卷序列号而非盘符，无需重建）、跨目录同深度（目录项逐层改短名+长名）、新路径更浅（删末尾目录项）、新路径更深（克隆最深目录项合成，保持原编码与偶数对齐；旧路径在盘根无目录项时以文件项做模板，class 转目录 (c & !0x03)|0x01、flag 0x20→0x10）、8.3 短名别名、share-link 布局。CustomDestinations 固定项直调 rename_target，同获全部能力。
+- 守卫：crosses_volume（main.rs 卷序列号比对，跨物理盘编辑上游拦截——跨盘移动点击会报「选择的项目不可用」）；lnk_dir_chain_mismatch（链接目录链与其自身目标不符，如 UNC/共享链接）。
+- 已错位列表的重触发技巧：批量修改路径 旧文=新文=当前盘符 → 修改 → 保存文件，可重新触发 .lnk 同步。
+- 删除：GUI 删除按钮与 CLI --remove 均为文件手术，同时删 DestList 条目和对应 .lnk 流；另有批量修改路径；knownfolder（GUID 类）条目列表显示「GUID:解析后路径」，编辑结果等于 GUID 解析目标时保留原 knownfolder 引用不降级。
+- cargo test 不刷新主二进制——CLI/GUI 验证前务必 cargo build --release。
+- 测试状态：cargo test --release 14 项全过；警告基线 1（lnk.rs short_end dead_code）；release exe 2026-12-28 18:14:40。
+- 待用户实测更深层手术：GUI 把条目改到更深目录保存后，点击应打开新位置，--dump 核对目录项名。若 shell 拒绝（条目消失/点击不可用），排查优先级：① 目录项 BEEF 块 +20 MFT 引用号（克隆项保留模板旧值）② 末尾 2B 块链偏移 ③ DOS 时间/FILETIME；可 GetFileInformationByHandleEx(FileIdInfo) 取新目录真实文件引用号回填再试。
+
+## 格式要点与坑（持久经验）
+
+- IDList 末尾 2 字节 0x0000 终止符（计入总 size，遍历要跳过、重建要补回）；目录链与路径分量 1:1；卷项（0x2f "E:\"）与 This PC（0x1f）不动。
+- 目录项/文件项布局：[size:2][class:1][5×00][4B DOS 时间][2B flag（目录 0x10、文件 0x20）][短名 NUL 结尾、偶数对齐][BEEF0004 扩展块链]。class bit0 区分目录/文件、bit 0x04 定短名编码（置位 UTF-16、清零 ANSI 代码页，替换短名时按编码往返）。
+- BEEF0004 块内布局：+0 size、+2 ver、+4 签名、+8 8B FILETIME、+16 u32 长名偏移、+20 8B MFT 引用号、长名 UTF-16+NUL、末尾 2B 块链在项内起始偏移（blocks_at 是 item 相对偏移，转 new_data 偏移减 2）。长名偏移随版本：v9=46、v8=42、v7=38、v3..6=20。
+- 扩展块链必须从偶数 item 偏移开始（at += at % 2）：短名长度奇偶翻转时旧填充必须重算，替换区域 12..blocks_at-2；解析 BEEF0004 块时带奇偶回退，兼容被旧代码写坏的文件。
+- 目标项匹配三级优先：① BEEF0004 长名==旧名 ② 项短名==GetShortPathNameW(旧路径) 的文件名（大小写不敏感）③ IDList 恰一个文件项。GetShortPathNameW 对磁盘不存在的路径返回 0——查新名 8.3 失败就回退新长名（shell 对无别名文件本就如此存）。
+- LinkInfo：LocalBasePath 是系统 ANSI 代码页（本机 936/GBK），current_target 优先取它（只取 IDList 短名会丢目录信息）；字符串区变长后按原偏移顺序重排并回写各 off 字段；重建后必须把新长度回写开头 LinkInfoSize 字段——漏写的症状是该条目从菜单消失但文件整体被接受（与整文件拒绝的「整列表清空」症状可区分）；原版流 LinkInfo 内 NUL 后多余的 1 字节填充可丢弃，shell 接受。
+- 卷块：LinkInfo +12 偏移指向，+4 驱动器类型、+8 卷序列号；shell 按卷标识解析目标，跨物理盘移动无法用字符串补丁修复（故有 crosses_volume 拦截）。
+- share-link 型 LNK：LinkInfo +8 dword 为存在标志（bit0=VolumeID、bit1=网络共享），置位时 +20 是 share 块偏移（CommonPathSuffix 在 +24）；share 块 +8 u32=UNC netname 偏移，netname NUL 后紧跟相对路径（CommonPathSuffix 常指向同段）；LocalBasePath 只存基础目录，文件名在相对路径里。LBP 仅在等于旧路径或以 反斜杠+旧文件名 结尾时才改写；current_target 在 bit1 置位时拼接还原完整路径（LBP 为空则拼 UNC）。
+- shell 会自行重写编号 .lnk 流（点击后约 9 字节 diff：时间戳/VolumeID 刷新，目录项结构与名称保留）——验证时区分「shell 重写」与「我们的重建」。
+- 同卷下菜单点击解析不严格依赖 LNK 滞留目标（点击实测落到新位置，候选解释：shell 同卷按文件名回退查找），但这不豁免 LNK 同步的设计原则要求。
+- CFB：链尾 ENDOFCCHAIN=0xFFFFFFFE（0xFFFFFFFF 是空闲扇区）；目录必须是合法红黑树，非法时 shell 整文件拒绝而 StgOpenStorage 仍返回 S_OK（ole32 通过不代表 shell 接受）。
+- edition 2024：extern "system" 块必须写成 unsafe extern "system"。
+- 辅助脚本缺陷：test/cfb_dump.js 自带 ENDOFCCHAIN bug（0xFFFFFFFF，解析正确文件会越界崩）；lnkdump.js 的 flag 表不可靠。
+
+## CustomDestinations 固定项文件
+
+- 格式（非 CFB）：42 字节 preamble（含疑似记录数的 u32 与 CLSID 16B）+ 裸 LNK 记录直接拼接（无长度前缀），记录用 LNK 头签名 4C 00 00 00 01 14 02 00 定位；改名不改记录数，preamble 无需动。
+- sibling 定位规则：目录分量 AutomaticDestinations→CustomDestinations、文件名后缀 .ms→.customDestinations-ms。Excel 右键菜单读 cust 固定项而非 DestList（Notepad3/4 无 cust 文件，纯 DestList 驱动）。
+- 回归测试 cust_twin_sync_renames_record（夹具 test/cust_e2e_src.customDestinations-ms）。
+
+## 参考资料
+
+- libyal Jump Lists 格式：https://raw.githubusercontent.com/libyal/dtformats/main/documentation/Jump lists format.asciidoc
+- MS-SHLLINK 规范：https://learn.microsoft.com/zh-cn/openspecs/windows_protocols/ms-shllink/
+- 本地权威参考：E:\jumplist-tools\shell\src\lnk.rs + item.rs（sootmark-shell，shell item/PIDL 格式）
+
+## 近期改动（简）
+
+- 12-27：变长改名同步、8.3 别名匹配、share-link、LinkInfoSize 回写。
+- 12-28 白天：CFB 红黑树/ENDOFCCHAIN 修复、偶数块链对齐、cust 固定项同步、盘符变化、跨卷守卫、跨目录同深度/更浅手术。
+- 12-28 晚：更深层目录项合成实装（撤销「更深静默跳过」）。
+
+## 可选方向
+
+- 合成目录项回填真实 MFT 引用号/时间戳（GetFileInformationByHandleEx FileIdInfo）。
+- GUI 增加「预览 LNK 目标」列。
+
