@@ -374,6 +374,8 @@ enum StatusKind {
     CheckingInvalid,
     BatchPathsFixed,
     BatchNoMatch,
+    VolumeIdentitiesFixed,
+    VolumeIdNoMismatch,
     ModifyFailed,
 }
 
@@ -868,6 +870,8 @@ impl StatusMsg {
             StatusKind::CheckingInvalid => t.checking_invalid.to_owned(),
             StatusKind::BatchPathsFixed => tr(t.batch_paths_fixed, &args),
             StatusKind::BatchNoMatch => t.batch_no_match.to_owned(),
+            StatusKind::VolumeIdentitiesFixed => tr(t.volume_identities_fixed, &args),
+            StatusKind::VolumeIdNoMismatch => t.volume_id_no_mismatch.to_owned(),
             StatusKind::ModifyFailed => tr(t.modify_failed, &args),
         };
         match &self.suffix {
@@ -1537,6 +1541,59 @@ impl App {
         });
     }
 
+    /// Batch repair of stale volume identities: for every entry whose
+    /// .lnk stream records a different volume than the DestList path's
+    /// drive (the grey rows), rewrite the stream's volume identity - the
+    /// IDList volume item letter and the VolumeID drive type/serial - to
+    /// the drive's current identity. Changes stay in memory until the
+    /// user saves.
+    fn fix_volume_identities(&mut self) {
+        let Some(doc) = self.file.as_mut() else {
+            return;
+        };
+        let streams: Vec<(String, Vec<u8>)> = doc
+            .streams
+            .iter()
+            .map(|s| (s.name.clone(), s.data.clone()))
+            .collect();
+        let nums: Vec<u32> = doc
+            .dest
+            .entries
+            .iter()
+            .map(|e| destlist::entry_number(&e.fixed))
+            .collect();
+        let paths: Vec<String> = doc.dest.entries.iter().map(|e| e.path.clone()).collect();
+        let mismatched = find_volume_mismatches(&streams, &nums, &paths);
+        if mismatched.is_empty() {
+            self.status = Some(StatusMsg::new(StatusKind::VolumeIdNoMismatch));
+            return;
+        }
+        let mut fixed = 0usize;
+        for i in &mismatched {
+            let hex = format!("{:x}", nums[*i]);
+            let Some(pos) = doc
+                .streams
+                .iter()
+                .position(|s| s.name.eq_ignore_ascii_case(&hex))
+            else {
+                continue;
+            };
+            if let Some(patched) = lnk::align_volume_identity(&doc.streams[pos].data, &paths[*i]) {
+                doc.streams[pos].data = patched;
+                fixed += 1;
+            }
+        }
+        if fixed > 0 {
+            self.dirty = true;
+            self.schedule_validity_check();
+        }
+        self.status = Some(StatusMsg {
+            kind: StatusKind::VolumeIdentitiesFixed,
+            args: vec![fixed.to_string()],
+            suffix: None,
+        });
+    }
+
     // ------------------------------------------------------------ table painting
 
     fn draw_item_table(
@@ -2050,6 +2107,12 @@ impl eframe::App for App {
                             self.open_batch_fix();
                         }
                     });
+                    ui.add_enabled_ui(has_file, |ui| {
+                        if ui.button(t.fix_volume_identity).clicked() {
+                            ui.close();
+                            self.fix_volume_identities();
+                        }
+                    });
                 });
                 ui.menu_button(t.menu_view, |ui| {
                     let mut hide = hide_empty;
@@ -2141,6 +2204,11 @@ impl eframe::App for App {
                 ui.add_enabled_ui(has_file, |ui| {
                     if ui.button(t.batch_fix_paths).clicked() {
                         self.open_batch_fix();
+                    }
+                });
+                ui.add_enabled_ui(has_file, |ui| {
+                    if ui.button(t.fix_volume_identity).clicked() {
+                        self.fix_volume_identities();
                     }
                 });
             });

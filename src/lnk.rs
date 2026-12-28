@@ -1506,6 +1506,17 @@ fn rewrite_volume_identity(
     }
 }
 
+/// Batch-repair entry point: align a link's volume identity onto the
+/// drive its path points at now. Rewrites the IDList volume item letter
+/// and the LinkInfo VolumeID drive type/serial to the values queried
+/// live from that drive. None when the path carries no drive root, the
+/// drive cannot be queried, or the identity already matches.
+pub fn align_volume_identity(lnk: &[u8], path: &str) -> Option<Vec<u8>> {
+    let root = drive_root(path)?;
+    let volume = drive_identity(root)?;
+    rewrite_volume_identity(lnk, path, Some(volume))
+}
+
 /// Number of directory items (class 0x3N with bit 0 set) in the link's
 /// IDList. None when the link carries no parseable IDList.
 fn dir_item_count(lnk: &[u8]) -> Option<usize> {
@@ -1748,6 +1759,59 @@ mod tests {
         if let Some((e_serial, _)) = drive_identity("E:") {
             assert_eq!(link_volume_serial(&back).expect("serial restored"), e_serial);
         }
+    }
+
+    /// Batch repair: a stale link records a volume identity that no
+    /// longer matches its path's drive (created when that letter pointed
+    /// at another volume). Aligning onto the path's drive must restore
+    /// the volume item letter and the VolumeID type/serial, and an
+    /// already-aligned link must be a no-op.
+    #[test]
+    fn align_volume_identity_repairs_stale_identity() {
+        let fixture = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/test/lnk_cad_sample.lnk"));
+        let Ok(sample) = std::fs::read(fixture) else {
+            eprintln!("fixture missing, skipping");
+            return;
+        };
+        let Some((e_serial, e_dtype)) = drive_identity("E:") else {
+            eprintln!("E: not queryable, skipping");
+            return;
+        };
+        // Corrupt the identity: fake serial and a wrong volume-item letter.
+        let mut stale = sample.clone();
+        let v = volume_id_at(&stale).expect("volume id offset");
+        stale[v + 8..v + 12].copy_from_slice(&0xDEADBEEFu32.to_le_bytes());
+        let hs = u32_at(&stale, 0).expect("hs") as usize;
+        let idl_total = u16_at(&stale, hs).expect("idl total") as usize;
+        let idl_end = hs + 2 + idl_total;
+        let mut p = hs + 2;
+        let mut letter_patched = false;
+        while p + 2 <= idl_end {
+            if idl_end - p == 2 && u16_at(&stale, p).expect("term") == 0 {
+                break;
+            }
+            let isz = u16_at(&stale, p).expect("isz") as usize;
+            if isz < 2 || p + isz > idl_end {
+                break;
+            }
+            if !letter_patched && stale[p + 2] >= 0x20 && stale[p + 2] <= 0x2f && isz >= 6 {
+                stale[p + 3] = b'F';
+                letter_patched = true;
+            }
+            p += isz;
+        }
+        assert!(letter_patched, "fixture has a volume item");
+        assert_eq!(link_volume_serial(&stale).expect("serial"), 0xDEADBEEF);
+
+        let aligned = align_volume_identity(&stale, r"E:\CAD\1.log").expect("aligned");
+        assert_eq!(volume_letters(&aligned), vec![b'E'], "volume item letter restored");
+        let v2 = volume_id_at(&aligned).expect("volume id offset");
+        assert_eq!(u32_at(&aligned, v2 + 4).expect("drive type"), e_dtype);
+        assert_eq!(link_volume_serial(&aligned).expect("serial"), e_serial);
+        // Aligned onto the same identity: nothing to do.
+        assert!(align_volume_identity(&aligned, r"E:\CAD\1.log").is_none());
+        // UNC paths carry no drive root: nothing to do.
+        assert!(align_volume_identity(&aligned, r"\\server\share\1.log").is_none());
     }
 
     /// The drive letters of the IDList's volume items (class 0x2N).
