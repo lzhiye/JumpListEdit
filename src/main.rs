@@ -533,18 +533,44 @@ fn is_shell_ref(p: &str) -> bool {
     t.get(..3).is_some_and(|s| s.eq_ignore_ascii_case("::{"))
 }
 
-/// Display name for a shell namespace reference: maps the first CLSID of
-/// ::{CLSID}... to a friendly name when known; otherwise shows the
-/// bare Shell{CLSID} reference.
+/// Display name for a shell namespace reference: every ::{CLSID}
+/// segment is mapped to a friendly name (built-in table first, then
+/// the localized CLSID name from the registry), and the numeric
+/// IDList indices in between are dropped, so Control Panel entries
+/// read like 控制面板\\设备管理器.
 fn shell_ref_display(p: &str, lang: i18n::Lang) -> Option<String> {
     if !is_shell_ref(p) {
         return None;
     }
     let t = p.trim_start();
-    let rest = &t[3..];
-    let end = rest.find('}')?;
-    let guid = &rest[..end];
-    let tail = &rest[end + 1..];
+    let mut parts: Vec<String> = Vec::new();
+    for (i, seg) in t.split('\\').enumerate() {
+        if seg.is_empty() {
+            continue;
+        }
+        if i > 0 && seg.bytes().all(|b| b.is_ascii_digit()) {
+            // Numeric IDList index inside the parent shell folder.
+            continue;
+        }
+        if seg.len() > 4 && seg.get(..3) == Some("::{") && seg.ends_with('}') {
+            let guid = &seg[3..seg.len() - 1];
+            parts.push(shell_guid_name(guid, lang));
+        } else if i == 0 {
+            return None;
+        } else {
+            parts.push(seg.to_string());
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("\\"))
+    }
+}
+
+/// Friendly name for one CLSID: built-in zh/en table first, then the
+/// localized name from the registry, finally Shell{CLSID}.
+fn shell_guid_name(guid: &str, lang: i18n::Lang) -> String {
     const TABLE: &[(&str, &str, &str)] = &[
         ("20D04FE0-3AEA-1069-A2D8-08002B30309D", "此电脑", "This PC"),
         ("645FF040-5081-101B-9F08-00AA002F954E", "回收站", "Recycle Bin"),
@@ -556,10 +582,40 @@ fn shell_ref_display(p: &str, lang: i18n::Lang) -> Option<String> {
     ];
     for (g, zh, en) in TABLE {
         if guid.eq_ignore_ascii_case(g) {
-            return Some(format!("{}{}", if lang == i18n::Lang::Zh { *zh } else { *en }, tail));
+            return if lang == i18n::Lang::Zh { (*zh).to_string() } else { (*en).to_string() };
         }
     }
-    Some(format!("Shell{{{guid}}}{tail}"))
+    if let Some(name) = resolve_clsid_name(guid) {
+        return name;
+    }
+    format!("Shell{{{guid}}}")
+}
+
+static CLSID_NAME_CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, Option<String>>>> =
+    std::sync::OnceLock::new();
+
+fn clsid_name_cache() -> &'static std::sync::Mutex<std::collections::HashMap<String, Option<String>>> {
+    CLSID_NAME_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// Localized display name of a CLSID read from HKCR\\CLSID\\{guid}:
+/// LocalizedString (typically an @dll,-resource indirect string, resolved
+/// via SHLoadIndirectString) falling back to the key default (plain) value.
+/// Cached for the process lifetime.
+fn resolve_clsid_name(guid: &str) -> Option<String> {
+    if let Some(hit) = clsid_name_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(guid)
+    {
+        return hit.clone();
+    }
+    let result = apps::clsid_display_name(guid);
+    clsid_name_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(guid.to_string(), result.clone());
+    result
 }
 
 /// Parse the `{8-4-4-4-12}` GUID at the start of a knownfolder path.
@@ -3429,11 +3485,17 @@ mod roundtrip_tests {
 
     #[test]
     fn shell_ref_detected_and_named() {
-        let p = "::{26EE0668-A00A-44D7-9371-BEB064C98683}\\1\\:{X}";
+        let p = "::{26EE0668-A00A-44D7-9371-BEB064C98683}\\\\0\\\\::{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}";
         assert!(crate::is_shell_ref(p));
         assert!(crate::path_root(p).is_empty());
-        assert_eq!(crate::shell_ref_display(p, crate::i18n::Lang::Zh).as_deref(), Some("控制面板\\1\\:{X}"));
-        assert_eq!(crate::shell_ref_display(p, crate::i18n::Lang::En).as_deref(), Some("Control Panel\\1\\:{X}"));
+        assert_eq!(
+            crate::shell_ref_display(p, crate::i18n::Lang::Zh).as_deref(),
+            Some("控制面板\\Shell{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}")
+        );
+        assert_eq!(
+            crate::shell_ref_display("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}", crate::i18n::Lang::Zh).as_deref(),
+            Some("此电脑")
+        );
         assert!(!crate::is_shell_ref("C:\\Users\\note.txt"));
     }
 
