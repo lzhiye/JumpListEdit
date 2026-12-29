@@ -443,7 +443,7 @@ fn path_root(p: &str) -> String {
         if sep(idx) {
             idx += 1;
         }
-    } else if b.len() >= 2 && b[1] == b':' {
+    } else if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
         // Drive-letter path: X:\ (or a bare X:)
         idx = 2;
         if sep(idx) {
@@ -523,6 +523,46 @@ fn is_scheme_ref(p: &str) -> bool {
         }
     }
     false
+}
+
+/// True for shell namespace references like :::{CLSID}... , which the
+/// Control Panel jump list uses: IDList-based redirections rather than
+/// filesystem paths.
+fn is_shell_ref(p: &str) -> bool {
+    let t = p.trim_start();
+    t.get(..4).is_some_and(|s| s.eq_ignore_ascii_case(":::{"))
+}
+
+/// Display name for a shell namespace reference: maps the first CLSID of
+/// :::{CLSID}... to a friendly name when known; otherwise shows the
+/// bare Shell{CLSID} reference.
+fn shell_ref_display(p: &str, lang: i18n::Lang) -> Option<String> {
+    if !is_shell_ref(p) {
+        return None;
+    }
+    let t = p.trim_start();
+    let rest = &t[4..];
+    let end = rest.find('}')?;
+    let guid = &rest[..end];
+    const TABLE: &[(&str, &str, &str)] = &[
+        ("20D04FE0-3AEA-1069-A2D8-08002B30309D", "此电脑", "This PC"),
+        ("645FF040-5081-101B-9F08-00AA002F954E", "回收站", "Recycle Bin"),
+        ("B4BFCC3A-DB2C-424C-B029-7FE99A87C641", "桌面", "Desktop"),
+        ("26EE0668-A00A-44D7-9371-BEB064C98683", "控制面板", "Control Panel"),
+        ("A8A91A66-3A7D-4424-8D24-04E180695C7A", "设备和打印机", "Devices and Printers"),
+        ("7007ACC7-3202-11D1-AAD2-00805FC12710", "网络和共享中心", "Network and Sharing Center"),
+        ("F02C1A0D-BE21-4350-88B7-90FC733F17CE", "网络", "Network"),
+    ];
+    for (g, zh, en) in TABLE {
+        if guid.eq_ignore_ascii_case(g) {
+            return Some(if lang == i18n::Lang::Zh {
+                (*zh).to_string()
+            } else {
+                (*en).to_string()
+            });
+        }
+    }
+    Some(format!("Shell{{{guid}}}"))
 }
 
 /// Parse the `{8-4-4-4-12}` GUID at the start of a knownfolder path.
@@ -678,6 +718,11 @@ fn find_invalid_paths(paths: &[String]) -> Vec<usize> {
     let mut groups: HashMap<String, Vec<usize>> = HashMap::new();
     let mut loose: Vec<usize> = Vec::new();
     for (i, p) in paths.iter().enumerate() {
+        if is_shell_ref(p) {
+            // :::{CLSID}... shell namespace refs are IDList-based, not
+            // paths; skip the existence check entirely.
+            continue;
+        }
         let root = path_root(p);
         if root.is_empty() {
             // Scheme references (e.g. `ms-photos:...`) and opaque ids
@@ -1958,12 +2003,15 @@ impl App {
                     .color(egui::Color32::GRAY),
             );
         }
+        let lang = self.settings.lang;
         let displays: Vec<Option<String>> = doc
             .dest
             .entries
             .iter()
             .map(|e| {
-                opaque_display(doc, e).or_else(|| {
+                opaque_display(doc, e)
+                    .or_else(|| shell_ref_display(&e.path, lang))
+                    .or_else(|| {
                     if is_knownfolder_ref(&e.path) {
                         // Show GUID references as GUID {<resolved path>}
                         // so the redirection is visible in the list.
@@ -3383,6 +3431,17 @@ mod roundtrip_tests {
 
 
     #[test]
+    fn shell_ref_detected_and_named() {
+        let p = ":::{26EE0668-A00A-44D7-9371-BEB064C98683}\\1\\:{X}";
+        assert!(crate::is_shell_ref(p));
+        assert!(crate::path_root(p).is_empty());
+        assert_eq!(crate::shell_ref_display(p, crate::i18n::Lang::Zh).as_deref(), Some("控制面板"));
+        assert_eq!(crate::shell_ref_display(p, crate::i18n::Lang::En).as_deref(), Some("Control Panel"));
+        assert!(!crate::is_shell_ref("C:\\Users\\note.txt"));
+    }
+
+    #[test]
+
     fn knownfolder_resolves_to_real_path() {
         // Regression test: the GUID layout and the UTF-16 result string
         // were both buggy before; Desktop must resolve to a full path.

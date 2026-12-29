@@ -89,6 +89,7 @@
 - 12-28 深夜（续12）：项目发布到 GitHub 公开仓库 https://github.com/lzhiye/JumpListEdit（remote origin 已配置，master 分支已推送并建立跟踪；推送凭据来自 Windows 凭据管理器中 gh CLI 条目，令牌未落盘未回显）。
 - 12-29（续14）：新增「批量修复Lnk路径」功能——后台有效性检测同时找出 DestList 路径有效（盘符/UNC 绝对路径且目标存在）但 .lnk 目标与之不一致的条目；工具栏与编辑菜单新增按钮（仅当存在此类条目时激活），一键把 DestList 路径同步写回对应 .lnk 流（复用 sync_stream_target，含目录链与跨盘符卷身份处理），保存文件时落盘；i18n 中英双语。cargo test 17 项全过。
 
+- 12-29（续15）：Shell 命名空间引用支持——控制面板等跳转列表里的 :::{CLSID} 条目按内置常见 CLSID 中英对照表解析为友好名称显示（此电脑/回收站/桌面/控制面板/设备和打印机/网络等，未知名显示 Shell{CLSID}），有效性检测整体跳过不再标红；同时修复 path_root 把 ":::" 的第二个冒号误当盘符根导致整组条目标红的问题。cargo test 18 项全过。
 ## 可选方向
 
 - 合成目录项回填真实 MFT 引用号/时间戳（GetFileInformationByHandleEx FileIdInfo）。
