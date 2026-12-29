@@ -305,8 +305,11 @@ pub fn clsid_display_name(guid: &str) -> Option<String> {
         let default_value = reg_value_raw(h, None);
         RegCloseKey(h);
         let raw = localized.or(default_value)?;
-        if let Some(indirect) = raw.strip_prefix('@') {
-            let src = indirect.split('#').next().unwrap_or(indirect);
+        if raw.starts_with('@') {
+            let src = match raw.find('#') {
+                Some(i) => &raw[..i],
+                None => &raw,
+            };
             let mut buf = [0u16; 1024];
             let sw = to_wide(src);
             if SHLoadIndirectString(sw.as_ptr(), buf.as_mut_ptr(), buf.len() as u32, ptr::null_mut()) != 0 {
