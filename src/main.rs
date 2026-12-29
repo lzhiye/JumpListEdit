@@ -40,8 +40,9 @@ enum WorkerMsg {
     Crashed,
     /// Background result of the "select invalid items" path check.
     Invalid(PathBuf, Vec<usize>),
-    /// Background result: (generation, invalid rows, volume-mismatch rows).
-    Validity(u64, Vec<usize>, Vec<usize>),
+    /// Background result: (generation, invalid rows, volume-mismatch rows,
+    /// LNK-target-mismatch rows).
+    Validity(u64, Vec<usize>, Vec<usize>, Vec<usize>),
 }
 
 fn worker_main(msg_tx: mpsc::Sender<WorkerMsg>, t: i18n::Strings) {
@@ -393,6 +394,8 @@ enum StatusKind {
     BatchNoMatch,
     VolumeIdentitiesFixed,
     VolumeIdNoMismatch,
+    LnkPathsFixed,
+    LnkNoMismatch,
     ModifyFailed,
 }
 
@@ -850,6 +853,39 @@ fn find_volume_mismatches(
     out
 }
 
+/// Row indices whose DestList path is a plain absolute drive-letter or UNC
+/// path that still exists on disk, but whose numbered .lnk stream targets a
+/// different path. Candidates for the batch "fix LNK paths" repair.
+fn find_lnk_target_mismatches(
+    streams: &[(String, Vec<u8>)],
+    nums: &[u32],
+    paths: &[String],
+) -> Vec<usize> {
+    let mut out = Vec::new();
+    for (i, (num, path)) in nums.iter().zip(paths).enumerate() {
+        if is_scheme_ref(path) || is_opaque_id(path) || is_knownfolder_ref(path) {
+            continue;
+        }
+        if drive_root(path).is_none() && !path.starts_with("\\\\") {
+            continue;
+        }
+        if !Path::new(path).exists() {
+            continue;
+        }
+        let name = format!("{num:x}");
+        let Some((_, data)) = streams.iter().find(|(n, _)| n.eq_ignore_ascii_case(&name)) else {
+            continue;
+        };
+        let Ok(target) = lnk::current_target(data) else {
+            continue;
+        };
+        if !target.eq_ignore_ascii_case(path) {
+            out.push(i);
+        }
+    }
+    out
+}
+
 impl StatusMsg {
     fn new(kind: StatusKind) -> Self {
         StatusMsg {
@@ -889,6 +925,8 @@ impl StatusMsg {
             StatusKind::BatchNoMatch => t.batch_no_match.to_owned(),
             StatusKind::VolumeIdentitiesFixed => tr(t.volume_identities_fixed, &args),
             StatusKind::VolumeIdNoMismatch => t.volume_id_no_mismatch.to_owned(),
+            StatusKind::LnkPathsFixed => tr(t.lnk_paths_fixed, &args),
+            StatusKind::LnkNoMismatch => t.lnk_no_mismatch.to_owned(),
             StatusKind::ModifyFailed => tr(t.modify_failed, &args),
         };
         match &self.suffix {
@@ -916,6 +954,9 @@ struct App {
     /// Row indices whose .lnk stream records a different volume than the
     /// DestList path's drive; painted grey as a click-will-fail warning.
     mismatch_rows: HashSet<usize>,
+    /// Row indices whose DestList path is a valid drive/UNC path but whose
+    /// .lnk stream targets a different path; batch LNK-fix candidates.
+    lnk_fix_rows: HashSet<usize>,
     /// Bumped per validity-check request; stale results are ignored.
     validity_gen: u64,
     /// Index of the program picked in the left list; None until the user clicks one.
@@ -964,6 +1005,7 @@ impl App {
             validity_pending: false,
             invalid_rows: HashSet::new(),
             mismatch_rows: HashSet::new(),
+            lnk_fix_rows: HashSet::new(),
             validity_gen: 0,
             selected_app: None,
             file: None,
@@ -1183,6 +1225,7 @@ impl App {
         self.item_checked.clear();
         self.invalid_rows.clear();
         self.mismatch_rows.clear();
+        self.lnk_fix_rows.clear();
         self.validity_gen += 1;
         self.validity_pending = false;
         self.dirty = false;
@@ -1463,6 +1506,7 @@ impl App {
         // are invalid, and the button shows the checking state too.
         self.invalid_rows.clear();
         self.mismatch_rows.clear();
+        self.lnk_fix_rows.clear();
         self.validity_pending = true;
         self.validity_gen += 1;
         let gen_id = self.validity_gen;
@@ -1470,7 +1514,8 @@ impl App {
         std::thread::spawn(move || {
             let bad = find_invalid_paths(&paths);
             let mismatched = find_volume_mismatches(&streams, &nums, &paths);
-            let _ = tx.send(WorkerMsg::Validity(gen_id, bad, mismatched));
+            let lnk_bad = find_lnk_target_mismatches(&streams, &nums, &paths);
+            let _ = tx.send(WorkerMsg::Validity(gen_id, bad, mismatched, lnk_bad));
         });
     }
 
@@ -1633,6 +1678,76 @@ impl App {
             kind: StatusKind::VolumeIdentitiesFixed,
             args: vec![fixed.to_string()],
             suffix: None,
+        });
+    }
+
+    /// Sync the .lnk target of entries whose DestList path still exists but
+    /// whose link points somewhere else. Only plain drive-letter and UNC
+    /// DestList paths are eligible; scheme URLs, knownfolder references,
+    /// opaque ids and relative paths are skipped. Streams are patched in
+    /// memory; "Save File" writes them to disk.
+    fn fix_lnk_paths(&mut self) {
+        let t = self.t;
+        let idxs: Vec<usize> = self.lnk_fix_rows.iter().copied().collect();
+        let Some(doc) = self.file.as_mut() else {
+            return;
+        };
+        let mut fixed = 0usize;
+        let mut failed = 0usize;
+        for i in idxs {
+            let Some(entry) = doc.dest.entries.get(i) else {
+                continue;
+            };
+            let path = entry.path.clone();
+            if drive_root(&path).is_none() && !path.starts_with("\\\\") {
+                continue;
+            }
+            if !entry_path_exists(&path) {
+                continue;
+            }
+            let num = destlist::entry_number(&entry.fixed);
+            let hex = format!("{num:x}");
+            let Some(pos) = doc
+                .streams
+                .iter()
+                .position(|s| s.name.eq_ignore_ascii_case(&hex))
+            else {
+                failed += 1;
+                continue;
+            };
+            let Ok(cur) = lnk::current_target(&doc.streams[pos].data) else {
+                continue;
+            };
+            if cur.eq_ignore_ascii_case(&path) {
+                continue;
+            }
+            match lnk::sync_stream_target(&doc.streams[pos].data, &path, &t) {
+                Ok(Some(patched)) => {
+                    doc.streams[pos].data = patched;
+                    fixed += 1;
+                }
+                Ok(None) => {}
+                Err(_) => failed += 1,
+            }
+        }
+        if fixed > 0 {
+            self.dirty = true;
+            self.schedule_validity_check();
+        }
+        let fixed_s = fixed.to_string();
+        let failed_s = failed.to_string();
+        self.status = Some(if fixed == 0 && failed == 0 {
+            StatusMsg::new(StatusKind::LnkNoMismatch)
+        } else {
+            StatusMsg {
+                kind: StatusKind::LnkPathsFixed,
+                args: vec![fixed_s],
+                suffix: if failed > 0 {
+                    Some(tr(t.lnk_fix_failed_suffix, &[&failed_s]))
+                } else {
+                    None
+                },
+            }
         });
     }
 
@@ -2207,13 +2322,15 @@ impl eframe::App for App {
                         });
                     }
                 }
-                WorkerMsg::Validity(gen_id, bad, mismatched) => {
+                WorkerMsg::Validity(gen_id, bad, mismatched, lnk_bad) => {
                     if gen_id == self.validity_gen {
                         self.validity_pending = false;
                         self.invalid_rows.clear();
                         self.invalid_rows.extend(bad.iter().copied());
                         self.mismatch_rows.clear();
                         self.mismatch_rows.extend(mismatched.iter().copied());
+                        self.lnk_fix_rows.clear();
+                        self.lnk_fix_rows.extend(lnk_bad.iter().copied());
                     }
                 }
             }
@@ -2231,6 +2348,8 @@ impl eframe::App for App {
         let checking = self.checking_invalid || self.validity_pending;
         // The volume-identity repair only makes sense when grey rows exist.
         let has_mismatch = !self.mismatch_rows.is_empty();
+        // The batch LNK-target repair only makes sense when such rows exist.
+        let has_lnk_fix = !self.lnk_fix_rows.is_empty();
 
         // menu bar (first panel added = outermost, sits above the toolbar)
         egui::Panel::top("menu_bar").show(ui, |ui| {
@@ -2294,6 +2413,12 @@ impl eframe::App for App {
                         if ui.button(t.fix_volume_identity).clicked() {
                             ui.close();
                             self.fix_volume_identities();
+                        }
+                    });
+                    ui.add_enabled_ui(has_lnk_fix, |ui| {
+                        if ui.button(t.fix_lnk_paths).clicked() {
+                            ui.close();
+                            self.fix_lnk_paths();
                         }
                     });
                 });
@@ -2392,6 +2517,11 @@ impl eframe::App for App {
                 ui.add_enabled_ui(has_mismatch, |ui| {
                     if ui.button(t.fix_volume_identity).clicked() {
                         self.fix_volume_identities();
+                    }
+                });
+                ui.add_enabled_ui(has_lnk_fix, |ui| {
+                    if ui.button(t.fix_lnk_paths).clicked() {
+                        self.fix_lnk_paths();
                     }
                 });
             });

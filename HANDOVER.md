@@ -87,6 +87,7 @@
 - 12-28 深夜（续10）：修复编辑/批量对话框打开时光标停留在旧位置的问题——egui TextEdit 状态（含光标字符位置）按控件 id 持久化，未显式指定 id 时用 next_auto_id（按界面布局位置生成），对话框每次打开布局相同→同一 id→上次点击/输入的光标位置被恢复；cursor_at_end（默认开）只在无历史光标状态时生效（events 里 state.cursor.range(galley).unwrap_or(default)）。修复：App 增加 dlg_seq 计数器，open_edit/open_batch_fix 各 +1，输入框显式 .id(ui.make_persistent_id((salt, dlg_seq[, ri])))，每次打开获得全新状态，光标默认回到文末。注意 egui 0.38 的 Id::new 已弃用（提示用 Id::unique/IdSalt::new），用 make_persistent_id 替代；TextEdit 自身每帧会用 builder 的 event_filter 重设 focus lock，锁过滤器必须在其布局之后设置。GUI 实测：中部点光标→关闭→重开，光标回到文末。
 - 12-28 深夜（续11）：编辑路径对话框加宽——输入框 desired_width 560→1120，并给编辑对话框 Window 加 .default_width(1160.0)。根因：egui 新窗口首帧 sizing pass 以默认尺寸 340x420 起算，TextEdit 的 desired_width 被 at_most(available_width) 钳制（text_edit/builder.rs），输入框实际仅 ~333px 且窗口宽随内容锁定；批量对话框此前已用 default_width(680.0) 同理规避。像素实测输入框 1127px（含描边），deepseek-harness 长路径完整显示；GUI 验证通过，cargo test 17 项全过。
 - 12-28 深夜（续12）：项目发布到 GitHub 公开仓库 https://github.com/lzhiye/JumpListEdit（remote origin 已配置，master 分支已推送并建立跟踪；推送凭据来自 Windows 凭据管理器中 gh CLI 条目，令牌未落盘未回显）。
+- 12-29（续14）：新增「批量修复Lnk路径」功能——后台有效性检测同时找出 DestList 路径有效（盘符/UNC 绝对路径且目标存在）但 .lnk 目标与之不一致的条目；工具栏与编辑菜单新增按钮（仅当存在此类条目时激活），一键把 DestList 路径同步写回对应 .lnk 流（复用 sync_stream_target，含目录链与跨盘符卷身份处理），保存文件时落盘；i18n 中英双语。cargo test 17 项全过。
 
 ## 可选方向
 
