@@ -525,25 +525,26 @@ fn is_scheme_ref(p: &str) -> bool {
     false
 }
 
-/// True for shell namespace references like :::{CLSID}... , which the
+/// True for shell namespace references like ::{CLSID}... , which the
 /// Control Panel jump list uses: IDList-based redirections rather than
 /// filesystem paths.
 fn is_shell_ref(p: &str) -> bool {
     let t = p.trim_start();
-    t.get(..4).is_some_and(|s| s.eq_ignore_ascii_case(":::{"))
+    t.get(..3).is_some_and(|s| s.eq_ignore_ascii_case("::{"))
 }
 
 /// Display name for a shell namespace reference: maps the first CLSID of
-/// :::{CLSID}... to a friendly name when known; otherwise shows the
+/// ::{CLSID}... to a friendly name when known; otherwise shows the
 /// bare Shell{CLSID} reference.
 fn shell_ref_display(p: &str, lang: i18n::Lang) -> Option<String> {
     if !is_shell_ref(p) {
         return None;
     }
     let t = p.trim_start();
-    let rest = &t[4..];
+    let rest = &t[3..];
     let end = rest.find('}')?;
     let guid = &rest[..end];
+    let tail = &rest[end + 1..];
     const TABLE: &[(&str, &str, &str)] = &[
         ("20D04FE0-3AEA-1069-A2D8-08002B30309D", "此电脑", "This PC"),
         ("645FF040-5081-101B-9F08-00AA002F954E", "回收站", "Recycle Bin"),
@@ -555,14 +556,10 @@ fn shell_ref_display(p: &str, lang: i18n::Lang) -> Option<String> {
     ];
     for (g, zh, en) in TABLE {
         if guid.eq_ignore_ascii_case(g) {
-            return Some(if lang == i18n::Lang::Zh {
-                (*zh).to_string()
-            } else {
-                (*en).to_string()
-            });
+            return Some(format!("{}{}", if lang == i18n::Lang::Zh { *zh } else { *en }, tail));
         }
     }
-    Some(format!("Shell{{{guid}}}"))
+    Some(format!("Shell{{{guid}}}{tail}"))
 }
 
 /// Parse the `{8-4-4-4-12}` GUID at the start of a knownfolder path.
@@ -719,7 +716,7 @@ fn find_invalid_paths(paths: &[String]) -> Vec<usize> {
     let mut loose: Vec<usize> = Vec::new();
     for (i, p) in paths.iter().enumerate() {
         if is_shell_ref(p) {
-            // :::{CLSID}... shell namespace refs are IDList-based, not
+            // ::{CLSID}... shell namespace refs are IDList-based, not
             // paths; skip the existence check entirely.
             continue;
         }
@@ -3432,11 +3429,11 @@ mod roundtrip_tests {
 
     #[test]
     fn shell_ref_detected_and_named() {
-        let p = ":::{26EE0668-A00A-44D7-9371-BEB064C98683}\\1\\:{X}";
+        let p = "::{26EE0668-A00A-44D7-9371-BEB064C98683}\\1\\:{X}";
         assert!(crate::is_shell_ref(p));
         assert!(crate::path_root(p).is_empty());
-        assert_eq!(crate::shell_ref_display(p, crate::i18n::Lang::Zh).as_deref(), Some("控制面板"));
-        assert_eq!(crate::shell_ref_display(p, crate::i18n::Lang::En).as_deref(), Some("Control Panel"));
+        assert_eq!(crate::shell_ref_display(p, crate::i18n::Lang::Zh).as_deref(), Some("控制面板\\1\\:{X}"));
+        assert_eq!(crate::shell_ref_display(p, crate::i18n::Lang::En).as_deref(), Some("Control Panel\\1\\:{X}"));
         assert!(!crate::is_shell_ref("C:\\Users\\note.txt"));
     }
 
