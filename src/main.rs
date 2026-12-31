@@ -2837,9 +2837,19 @@ impl eframe::App for App {
                         if shown >= cap {
                             break;
                         }
-                        // "hide apps without jump lists" switch
+                        // "hide apps without jump lists" switch; the open
+                        // program stays visible while its deletions are
+                        // still unsaved (the file on disk still holds the
+                        // entries) and disappears only after the save.
                         if hide_empty && app.count == Some(0) {
-                            continue;
+                            let staged = self
+                                .file
+                                .as_ref()
+                                .map(|d| d.path == app.path && self.dirty)
+                                .unwrap_or(false);
+                            if !staged {
+                                continue;
+                            }
                         }
                         if !f.is_empty()
                             && !app.display.to_lowercase().contains(&f)
