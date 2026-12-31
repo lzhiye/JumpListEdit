@@ -4,7 +4,7 @@
 //! machine (identity → CRC-64 → file name, no COM involved); selecting one
 //! shows its DestList entries in the center, which can be edited or
 //! deleted. Edits are staged in memory and written by the Save action
-//! (in-place, with a one-time `.bak` backup). Any
+//! (in-place, each save leaves a timestamped `.bak` backup). Any
 //! `.automaticDestinations-ms` file can also be opened directly.
 //!
 //! The UI has a menu bar (file / edit / view: theme and language), a
@@ -95,21 +95,10 @@ fn load_file_doc(path: &Path, label: String, t: &i18n::Strings) -> Result<FileDo
     })
 }
 
-/// Rewrite the file in place. The first write of a session copies the
-/// current on-disk bytes to `<name>.bak` (never overwritten).
+/// Rewrite the file in place. Every write first copies the current
+/// on-disk bytes to a timestamped backup `<name>.<time>.bak`.
 fn save_doc(doc: &FileDoc, t: &i18n::Strings) -> Result<(PathBuf, Vec<String>), String> {
-    let bak = {
-        let mut name = doc
-            .path
-            .file_name()
-            .ok_or(t.no_file_name)?
-            .to_os_string();
-        name.push(".bak");
-        doc.path.with_file_name(name)
-    };
-    if !bak.exists() {
-        std::fs::copy(&doc.path, &bak).map_err(|e| tr(t.backup_failed, &[&e]))?;
-    }
+    let bak = make_backup(&doc.path, t.backup_failed, t)?;
     let mut streams = doc.streams.clone();
     streams[doc.dest_idx].data = doc.dest.to_bytes();
     let mut warnings: Vec<String> = Vec::new();
@@ -241,15 +230,7 @@ fn sync_custom_destinations(
     if changed == 0 {
         return Ok(Some(warnings));
     }
-    let mut name = cust
-        .file_name()
-        .ok_or(t.cust_no_file_name)?
-        .to_os_string();
-    name.push(".bak");
-    let bak = cust.with_file_name(name);
-    if !bak.exists() {
-        std::fs::copy(&cust, &bak).map_err(|e| tr(t.cust_backup_failed, &[&e]))?;
-    }
+    make_backup(&cust, t.cust_backup_failed, t)?;
     std::fs::write(&cust, out).map_err(|e| tr(t.cust_write_failed, &[&e]))?;
     Ok(Some(warnings))
 }
@@ -302,15 +283,7 @@ fn cust_remove_records(
     if removed == 0 {
         return Ok(Some(0));
     }
-    let mut name = cust
-        .file_name()
-        .ok_or(t.cust_no_file_name)?
-        .to_os_string();
-    name.push(".bak");
-    let bak = cust.with_file_name(name);
-    if !bak.exists() {
-        std::fs::copy(&cust, &bak).map_err(|e| tr(t.cust_backup_failed, &[&e]))?;
-    }
+    make_backup(&cust, t.cust_backup_failed, t)?;
     std::fs::write(&cust, out).map_err(|e| tr(t.cust_write_failed, &[&e]))?;
     Ok(Some(removed))
 }
@@ -334,21 +307,32 @@ fn remove_entry_and_stream(doc: &mut FileDoc, idx: usize) -> u32 {
 }
 
 
-/// Existing backup files for a jump list file. Currently the one-time
-/// .bak snapshot taken on the first save; the list keeps room for
-/// future backup schemes.
+/// Existing backup files for a jump list file: every `<name>.*.bak`
+/// snapshot created by earlier saves (legacy one-time `.bak` files
+/// included), newest first by modification time.
 fn backups_for(path: &Path) -> Vec<PathBuf> {
-    let mut bak_name = path
-        .file_name()
-        .map(|f| f.to_os_string())
-        .unwrap_or_default();
-    bak_name.push(".bak");
-    let bak = path.with_file_name(bak_name);
-    if bak.exists() {
-        vec![bak]
-    } else {
-        Vec::new()
+    let Some(dir) = path.parent() else {
+        return Vec::new();
+    };
+    let Some(fname) = path.file_name().map(|f| f.to_string_lossy().into_owned()) else {
+        return Vec::new();
+    };
+    let prefix = format!("{fname}.");
+    let mut out: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for ent in rd.flatten() {
+            let name = ent.file_name().to_string_lossy().into_owned();
+            if !name.starts_with(&prefix) || !name.ends_with(".bak") {
+                continue;
+            }
+            let p = ent.path();
+            if let Ok(mtime) = std::fs::metadata(&p).and_then(|m| m.modified()) {
+                out.push((mtime, p));
+            }
+        }
     }
+    out.sort_by(|a, b| b.0.cmp(&a.0));
+    out.into_iter().map(|(_, p)| p).collect()
 }
 
 /// "YYYY-MM-DD HH:MM:SS" of a file's modification time (menu labels).
@@ -360,6 +344,39 @@ fn backup_time_str(bak: &Path) -> String {
             .to_string(),
         Err(_) => String::new(),
     }
+}
+
+/// Maximum number of backups kept per jump-list file; the oldest backup
+/// is deleted when a save pushes the count past this limit.
+const MAX_BACKUPS: usize = 50;
+
+/// Copy `path` to a timestamped backup `<name>.<YYYY-MM-DD_HH-MM-SS>.bak`
+/// next to it (a numeric suffix avoids same-second clashes) and prune the
+/// oldest backups beyond [`MAX_BACKUPS`]. Called before every write so
+/// each save leaves its own restore point.
+fn make_backup(path: &Path, err_tpl: &str, t: &i18n::Strings) -> Result<PathBuf, String> {
+    let stem = path.file_name().ok_or(t.no_file_name)?.to_os_string();
+    let ts = chrono::Local::now().format("%Y-%m-%d_%H-MM-SS");
+    let mut bak = {
+        let mut cand = stem.clone();
+        cand.push(format!(".{}.bak", ts));
+        path.with_file_name(cand)
+    };
+    let mut n = 0u32;
+    while bak.exists() {
+        n += 1;
+        let mut cand = stem.clone();
+        cand.push(format!(".{}.{}.bak", ts, n));
+        bak = path.with_file_name(cand);
+    }
+    std::fs::copy(path, &bak).map_err(|e| tr(err_tpl, &[&e]))?;
+    let mut baks = backups_for(path);
+    if baks.len() > MAX_BACKUPS {
+        for old in baks.split_off(MAX_BACKUPS) {
+            let _ = std::fs::remove_file(&old);
+        }
+    }
+    Ok(bak)
 }
 
 // ---------------------------------------------------------------- GUI state
@@ -445,6 +462,8 @@ enum StatusKind {
     ModifyFailed,
     BackupRestored,
     RestoreFailed,
+    BackupDeleted,
+    DelBackupFailed,
 }
 
 #[derive(Clone)]
@@ -1076,6 +1095,8 @@ impl StatusMsg {
             StatusKind::ModifyFailed => tr(t.modify_failed, &args),
             StatusKind::BackupRestored => tr(t.backup_restored, &args),
             StatusKind::RestoreFailed => tr(t.restore_failed, &args),
+            StatusKind::BackupDeleted => tr(t.backup_deleted, &args),
+            StatusKind::DelBackupFailed => tr(t.del_backup_failed, &args),
         };
         match &self.suffix {
             Some(s) => {
@@ -1332,7 +1353,7 @@ impl App {
             return;
         }
         // "Save File" is the only path that writes to disk: it commits the
-        // staged changes in place (one-time .bak backup on the first save).
+        // staged changes in place (timestamped .bak backup on every save).
         let outcome = self.file.as_mut().map(|doc| save_doc(doc, &t));
         match outcome {
             Some(Ok((bak, warnings))) => {
@@ -2851,6 +2872,7 @@ impl eframe::App for App {
         if let Some(menu) = self.backup_menu.clone() {
             let mut close_menu = false;
             let mut restore: Option<(usize, PathBuf, String)> = None;
+            let mut delete: Option<PathBuf> = None;
             let app_name = self
                 .apps
                 .get(menu.app_idx)
@@ -2876,10 +2898,16 @@ impl eframe::App for App {
                         if let Some(n) = item.count {
                             label = format!("{} · {}{}", label, n, t.entries_n);
                         }
-                        if ui.button(&label).clicked() {
-                            close_menu = true;
-                            restore = Some((menu.app_idx, item.path.clone(), item.time.clone()));
-                        }
+                        ui.horizontal(|ui| {
+                            if ui.button(&label).clicked() {
+                                close_menu = true;
+                                restore =
+                                    Some((menu.app_idx, item.path.clone(), item.time.clone()));
+                            }
+                            if ui.small_button("✕").clicked() {
+                                delete = Some(item.path.clone());
+                            }
+                        });
                     }
                 });
             // 点击菜单窗口以外的位置时关闭菜单
@@ -2908,6 +2936,34 @@ impl eframe::App for App {
                     == rfd::MessageDialogResult::Yes;
                 if yes {
                     self.restore_backup(idx, &bak);
+                }
+            }
+            if let Some(bak) = delete {
+                let yes = rfd::MessageDialog::new()
+                    .set_level(rfd::MessageLevel::Warning)
+                    .set_title(t.dlg_del_backup_title)
+                    .set_description(tr(&t.dlg_del_backup_desc, &[&bak.display().to_string()]))
+                    .set_buttons(rfd::MessageButtons::YesNo)
+                    .show()
+                    == rfd::MessageDialogResult::Yes;
+                if yes {
+                    match std::fs::remove_file(&bak) {
+                        Ok(()) => {
+                            if let Some(menu) = self.backup_menu.as_mut() {
+                                menu.items.retain(|it| it.path != bak);
+                            }
+                            self.status = Some(StatusMsg {
+                                kind: StatusKind::BackupDeleted,
+                                args: vec![bak.display().to_string()],
+                                suffix: None,
+                            });
+                        }
+                        Err(e) => self.status = Some(StatusMsg {
+                            kind: StatusKind::DelBackupFailed,
+                            args: vec![e.to_string()],
+                            suffix: None,
+                        }),
+                    }
                 }
             }
         }
@@ -3235,7 +3291,7 @@ fn run_cli(args: &[String]) -> Option<i32> {
              JumpListEdit --dump <file>        列出 CFB 流并解析 DestList 条目\n  \
              JumpListEdit --roundtrip <src> <out>  读取源文件后原样写出（自检：解析+重写不损坏文件）\n  \
              JumpListEdit --scan               列出本机全部跳转列表文件与身份映射\n  \
-             JumpListEdit --remove <file> <substr>  删除路径含 substr 的条目（原地保存，首次备份 .bak）"
+             JumpListEdit --remove <file> <substr>  删除路径含 substr 的条目（原地保存，每次备份 .bak）"
         );
         return Some(0);
     }
@@ -3564,7 +3620,13 @@ mod roundtrip_tests {
         .expect("sync ok")
             .expect("cust file existed");
         assert!(warnings.is_empty(), "warnings: {warnings:?}");
-        assert!(cust.with_file_name("e2eapp.customDestinations-ms.bak").exists(), "no backup");
+        let baks: Vec<String> = std::fs::read_dir(&cust_dir)
+            .expect("read dir")
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("e2eapp.customDestinations-ms.") && n.ends_with(".bak"))
+            .collect();
+        assert!(!baks.is_empty(), "no backup");
 
         let after = std::fs::read(&cust).expect("read back");
         assert_eq!(&after[..starts0[0]], &before[..starts0[0]], "preamble changed");
@@ -3597,7 +3659,7 @@ mod roundtrip_tests {
 
     /// CustomDestinations twin deletion: removing a record must drop only
     /// the matching record, keep the preamble and all other records intact
-    /// and write a one-time backup.
+    /// and write a timestamped backup.
     #[test]
     fn cust_twin_remove_drops_record() {
         let src = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/test/cust_e2e_src.customDestinations-ms"));
@@ -3651,7 +3713,13 @@ mod roundtrip_tests {
         .expect("remove ok")
             .expect("cust file existed");
         assert_eq!(removed, 1, "expected exactly 1 removed record");
-        assert!(cust.with_file_name("e2eapp.customDestinations-ms.bak").exists(), "no backup");
+        let baks: Vec<String> = std::fs::read_dir(&cust_dir)
+            .expect("read dir")
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("e2eapp.customDestinations-ms.") && n.ends_with(".bak"))
+            .collect();
+        assert!(!baks.is_empty(), "no backup");
 
         let after = std::fs::read(&cust).expect("read back");
         assert_eq!(&after[..starts0[0]], &before[..starts0[0]], "preamble changed");

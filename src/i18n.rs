@@ -65,7 +65,7 @@ pub struct Strings {
     pub cust_sync_delete_failed: &'static str,
     pub cust_read_failed: &'static str,
     pub cust_rename_failed: &'static str,
-    pub cust_no_file_name: &'static str,
+
     pub cust_backup_failed: &'static str,
     pub cust_write_failed: &'static str,
     pub set_path_index_oob: &'static str,
@@ -134,6 +134,10 @@ pub struct Strings {
     pub dlg_restore_desc: &'static str,
     pub backup_restored: &'static str,
     pub restore_failed: &'static str,
+    pub dlg_del_backup_title: &'static str,
+    pub dlg_del_backup_desc: &'static str,
+    pub backup_deleted: &'static str,
+    pub del_backup_failed: &'static str,
 }
 
 impl Strings {
@@ -189,7 +193,7 @@ impl Strings {
                 cust_sync_delete_failed: "同步固定项文件删除失败：{}",
                 cust_read_failed: "读取固定项文件失败：{}",
                 cust_rename_failed: "固定项条目 {} 改名失败：{}",
-                cust_no_file_name: "无法确定固定项文件名",
+
                 cust_backup_failed: "固定项文件备份失败：{}",
                 cust_write_failed: "固定项文件写入失败：{}",
                 set_path_index_oob: "索引超出范围",
@@ -251,6 +255,10 @@ impl Strings {
                 dlg_restore_desc: "将此备份恢复为当前文件？\n\n备份时间：{}\n\n{}\n\n当前文件内容将被覆盖；恢复后 .bak 备份仍保留，可再次恢复。",
                 backup_restored: "已恢复备份：{}（{} 个条目）",
                 restore_failed: "恢复备份失败：{}",
+    dlg_del_backup_title: "删除备份",
+    dlg_del_backup_desc: "确定要删除这份备份吗？\n\n{}\n\n删除后无法恢复。",
+    backup_deleted: "已删除备份：{}",
+    del_backup_failed: "删除备份失败：{}",
             },
             Lang::En => Self {
                 app_title: "Jump List Editor (JumpListEdit)",
@@ -302,7 +310,7 @@ impl Strings {
                 cust_sync_delete_failed: "Failed to sync the pinned-items deletion: {}",
                 cust_read_failed: "Failed to read the pinned-items file: {}",
                 cust_rename_failed: "Failed to rename pinned item {}: {}",
-                cust_no_file_name: "Cannot determine the pinned-items file name",
+
                 cust_backup_failed: "Failed to back up the pinned-items file: {}",
                 cust_write_failed: "Failed to write the pinned-items file: {}",
                 set_path_index_oob: "Index out of range",
@@ -364,6 +372,10 @@ impl Strings {
                 dlg_restore_desc: "Restore this backup as the current file?\n\nBackup time: {}\n\n{}\n\nThe current file content will be overwritten; the .bak backup is kept and can be restored again.",
                 backup_restored: "Restored backup: {} ({} entries)",
                 restore_failed: "Restore failed: {}",
+    dlg_del_backup_title: "Delete backup",
+    dlg_del_backup_desc: "Delete this backup?\n\n{}\n\nThis cannot be undone.",
+    backup_deleted: "Deleted backup: {}",
+    del_backup_failed: "Failed to delete backup: {}",
             },
         }
     }
