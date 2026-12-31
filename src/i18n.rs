@@ -154,7 +154,7 @@ impl Strings {
                 edit_path: "编辑路径",
                 delete_entry: "删除条目",
                 exit: "退出",
-                hide_empty: "不显示无跳转程序",
+                hide_empty: "隐藏无跳转程序",
                 theme: "主题",
                 theme_light: "浅色",
                 theme_dark: "暗色",
