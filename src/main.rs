@@ -400,6 +400,16 @@ struct BatchDialog {
 struct BackupMenu {
     app_idx: usize,
     pos: egui::Pos2,
+    /// Backup entries computed once when the menu opens.
+    items: Vec<BackupItem>,
+}
+
+/// One backup file row in the app-list menu.
+#[derive(Clone)]
+struct BackupItem {
+    path: PathBuf,
+    time: String,
+    count: Option<usize>,
 }
 
 /// What the status bar is currently showing. The kind and the raw
@@ -2817,7 +2827,23 @@ impl eframe::App for App {
                     self.backup_menu = None;
                 }
                 if let Some((i, pos)) = menu_for {
-                    self.backup_menu = Some(BackupMenu { app_idx: i, pos });
+                    let items: Vec<BackupItem> = match self.apps.get(i) {
+                        Some(a) => {
+                            let path = a.path.clone();
+                            backups_for(&path)
+                                .into_iter()
+                                .map(|bak| {
+                                    let time = backup_time_str(&bak);
+                                    let count = load_file_doc(&bak, String::new(), &self.t)
+                                        .ok()
+                                        .map(|d| d.dest.entries.len());
+                                    BackupItem { path: bak, time, count }
+                                })
+                                .collect()
+                        }
+                        None => Vec::new(),
+                    };
+                    self.backup_menu = Some(BackupMenu { app_idx: i, pos, items });
                 }
             });
 
@@ -2830,35 +2856,43 @@ impl eframe::App for App {
                 .get(menu.app_idx)
                 .map(|a| a.display.clone())
                 .unwrap_or_default();
-            egui::Window::new(format!("{} — {}", t.backup_menu_title, app_name))
+            let win_resp = egui::Window::new(format!("{} — {}", t.backup_menu_title, app_name))
                 .anchor(egui::Align2::LEFT_TOP, [menu.pos.x, menu.pos.y])
                 .resizable(false)
                 .collapsible(false)
                 .show(ui.ctx(), |ui| {
-                    let baks = match self.apps.get(menu.app_idx) {
-                        Some(a) => backups_for(&a.path),
-                        None => Vec::new(),
-                    };
-                    if baks.is_empty() {
+                    if menu.items.is_empty() {
                         ui.colored_label(egui::Color32::GRAY, t.no_backups);
                     }
-                    for bak in baks {
-                        let time_str = backup_time_str(&bak);
-                        let btn_label = if time_str.is_empty() {
-                            bak
+                    for item in &menu.items {
+                        let mut label = item.time.clone();
+                        if label.is_empty() {
+                            label = item
+                                .path
                                 .file_name()
                                 .map(|f| f.to_string_lossy().into_owned())
-                                .unwrap_or_default()
-                        } else {
-                            time_str.clone()
-                        };
-                        if ui.button(&btn_label).clicked() {
+                                .unwrap_or_default();
+                        }
+                        if let Some(n) = item.count {
+                            label = format!("{} · {}{}", label, n, t.entries_n);
+                        }
+                        if ui.button(&label).clicked() {
                             close_menu = true;
-                            restore = Some((menu.app_idx, bak, time_str));
+                            restore = Some((menu.app_idx, item.path.clone(), item.time.clone()));
                         }
                     }
                 });
-            if close_menu {
+            // 点击菜单窗口以外的位置时关闭菜单
+            let win_rect = win_resp.map(|r| r.response.rect);
+            let clicked_outside = ui.input(|i| {
+                i.pointer.primary_clicked()
+                    && match (i.pointer.interact_pos(), win_rect) {
+                        (Some(pos), Some(rect)) => !rect.contains(pos),
+                        (Some(_), None) => true,
+                        (None, _) => false,
+                    }
+            });
+            if close_menu || clicked_outside {
                 self.backup_menu = None;
             }
             if let Some((idx, bak, time_str)) = restore {
