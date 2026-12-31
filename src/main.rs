@@ -432,7 +432,11 @@ struct BatchDialog {
 /// the backup files of that program's jump-list file.
 #[derive(Clone)]
 struct BackupMenu {
-    app_idx: usize,
+    /// Jump-list file of the right-clicked program, captured when the
+    /// menu opens; a rebuilt app list can never retarget this menu.
+    path: PathBuf,
+    /// Display name of the program, captured when the menu opens.
+    display: String,
     pos: egui::Pos2,
     /// Backup entries computed once when the menu opens.
     items: Vec<BackupItem>,
@@ -1403,16 +1407,21 @@ impl App {
     /// backups (the menu's confirmation already passed). The current
     /// file is snapshotted first, so the restore itself is undoable.
     /// Reloads the editor when the restored file is the one open.
-    fn restore_backup(&mut self, app_idx: usize, bak: &Path) {
-        let Some(app) = self.apps.get(app_idx) else {
-            return;
-        };
-        let path = app.path.clone();
-        let display = app.display.clone();
+    fn restore_backup(&mut self, path: &Path, bak: &Path) {
+        let display = self
+            .apps
+            .iter()
+            .find(|a| a.path == path)
+            .map(|a| a.display.clone())
+            .unwrap_or_else(|| {
+                path.file_name()
+                    .map(|f| f.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            });
         // Snapshot the current file first so the restore is undoable,
         // unless a byte-identical backup already exists.
-        if !backup_matches_existing(&path) {
-            if let Err(e) = make_backup(&path, self.t.backup_failed, &self.t) {
+        if !backup_matches_existing(path) {
+            if let Err(e) = make_backup(path, self.t.backup_failed, &self.t) {
                 self.status = Some(StatusMsg {
                     kind: StatusKind::RestoreFailed,
                     args: vec![e],
@@ -1421,7 +1430,7 @@ impl App {
                 return;
             }
         }
-        if let Err(e) = std::fs::copy(bak, &path) {
+        if let Err(e) = std::fs::copy(bak, path) {
             self.status = Some(StatusMsg {
                 kind: StatusKind::RestoreFailed,
                 args: vec![e.to_string()],
@@ -1430,7 +1439,7 @@ impl App {
             return;
         }
         let open_here = self.file.as_ref().map(|d| d.path == path).unwrap_or(false);
-        match load_file_doc(&path, display, &self.t) {
+        match load_file_doc(path, display, &self.t) {
             Ok(doc) => {
                 let n = doc.dest.entries.len();
                 if open_here {
@@ -2878,36 +2887,30 @@ impl eframe::App for App {
                     self.backup_menu = None;
                 }
                 if let Some((i, pos)) = menu_for {
-                    let items: Vec<BackupItem> = match self.apps.get(i) {
-                        Some(a) => {
-                            let path = a.path.clone();
-                            backups_for(&path)
-                                .into_iter()
-                                .map(|bak| {
-                                    let time = backup_time_str(&bak);
-                                    let count = load_file_doc(&bak, String::new(), &self.t)
-                                        .ok()
-                                        .map(|d| d.dest.entries.len());
-                                    BackupItem { path: bak, time, count }
-                                })
-                                .collect()
-                        }
-                        None => Vec::new(),
+                    let (path, display) = match self.apps.get(i) {
+                        Some(a) => (a.path.clone(), a.display.clone()),
+                        None => (PathBuf::new(), String::new()),
                     };
-                    self.backup_menu = Some(BackupMenu { app_idx: i, pos, items });
+                    let items: Vec<BackupItem> = backups_for(&path)
+                        .into_iter()
+                        .map(|bak| {
+                            let time = backup_time_str(&bak);
+                            let count = load_file_doc(&bak, String::new(), &self.t)
+                                .ok()
+                                .map(|d| d.dest.entries.len());
+                            BackupItem { path: bak, time, count }
+                        })
+                        .collect();
+                    self.backup_menu = Some(BackupMenu { path, display, pos, items });
                 }
             });
 
         // 程序列表右键菜单：显示被右键程序的备份文件列表
         if let Some(menu) = self.backup_menu.clone() {
             let mut close_menu = false;
-            let mut restore: Option<(usize, PathBuf, String)> = None;
+            let mut restore: Option<(PathBuf, PathBuf, String)> = None;
             let mut delete: Option<PathBuf> = None;
-            let app_name = self
-                .apps
-                .get(menu.app_idx)
-                .map(|a| a.display.clone())
-                .unwrap_or_default();
+            let app_name = menu.display.clone();
             let win_resp = egui::Window::new(format!("{} — {}", t.backup_menu_title, app_name))
                 .anchor(egui::Align2::LEFT_TOP, [menu.pos.x, menu.pos.y])
                 .resizable(false)
@@ -2931,8 +2934,11 @@ impl eframe::App for App {
                         ui.horizontal(|ui| {
                             if ui.button(&label).clicked() {
                                 close_menu = true;
-                                restore =
-                                    Some((menu.app_idx, item.path.clone(), item.time.clone()));
+                                restore = Some((
+                                    menu.path.clone(),
+                                    item.path.clone(),
+                                    item.time.clone(),
+                                ));
                             }
                             if ui.small_button("✕").clicked() {
                                 delete = Some(item.path.clone());
@@ -2953,7 +2959,7 @@ impl eframe::App for App {
             if close_menu || clicked_outside {
                 self.backup_menu = None;
             }
-            if let Some((idx, bak, time_str)) = restore {
+            if let Some((path, bak, time_str)) = restore {
                 let yes = rfd::MessageDialog::new()
                     .set_level(rfd::MessageLevel::Warning)
                     .set_title(t.dlg_restore_title)
@@ -2965,7 +2971,7 @@ impl eframe::App for App {
                     .show()
                     == rfd::MessageDialogResult::Yes;
                 if yes {
-                    self.restore_backup(idx, &bak);
+                    self.restore_backup(&path, &bak);
                 }
             }
             if let Some(bak) = delete {
