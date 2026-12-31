@@ -379,6 +379,23 @@ fn make_backup(path: &Path, err_tpl: &str, t: &i18n::Strings) -> Result<PathBuf,
     Ok(bak)
 }
 
+/// Whether an existing backup of `path` already holds byte-identical
+/// content, in which case snapshotting the current file again would
+/// only add a duplicate. Unreadable files count as "no duplicate".
+fn backup_matches_existing(path: &Path) -> bool {
+    let Ok(cur) = std::fs::read(path) else {
+        return false;
+    };
+    for bak in backups_for(path) {
+        if let Ok(data) = std::fs::read(&bak) {
+            if data == cur {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 // ---------------------------------------------------------------- GUI state
 
 #[derive(Clone)]
@@ -1392,13 +1409,17 @@ impl App {
         };
         let path = app.path.clone();
         let display = app.display.clone();
-        if let Err(e) = make_backup(&path, self.t.backup_failed, &self.t) {
-            self.status = Some(StatusMsg {
-                kind: StatusKind::RestoreFailed,
-                args: vec![e],
-                suffix: None,
-            });
-            return;
+        // Snapshot the current file first so the restore is undoable,
+        // unless a byte-identical backup already exists.
+        if !backup_matches_existing(&path) {
+            if let Err(e) = make_backup(&path, self.t.backup_failed, &self.t) {
+                self.status = Some(StatusMsg {
+                    kind: StatusKind::RestoreFailed,
+                    args: vec![e],
+                    suffix: None,
+                });
+                return;
+            }
         }
         if let Err(e) = std::fs::copy(bak, &path) {
             self.status = Some(StatusMsg {
