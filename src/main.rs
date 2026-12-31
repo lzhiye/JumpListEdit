@@ -1383,7 +1383,8 @@ impl App {
     }
 
     /// Replace the program's jump list file with one of its
-    /// backups (the menu's confirmation already passed).
+    /// backups (the menu's confirmation already passed). The current
+    /// file is snapshotted first, so the restore itself is undoable.
     /// Reloads the editor when the restored file is the one open.
     fn restore_backup(&mut self, app_idx: usize, bak: &Path) {
         let Some(app) = self.apps.get(app_idx) else {
@@ -1391,6 +1392,14 @@ impl App {
         };
         let path = app.path.clone();
         let display = app.display.clone();
+        if let Err(e) = make_backup(&path, self.t.backup_failed, &self.t) {
+            self.status = Some(StatusMsg {
+                kind: StatusKind::RestoreFailed,
+                args: vec![e],
+                suffix: None,
+            });
+            return;
+        }
         if let Err(e) = std::fs::copy(bak, &path) {
             self.status = Some(StatusMsg {
                 kind: StatusKind::RestoreFailed,
