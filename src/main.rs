@@ -334,6 +334,34 @@ fn remove_entry_and_stream(doc: &mut FileDoc, idx: usize) -> u32 {
 }
 
 
+/// Existing backup files for a jump list file. Currently the one-time
+/// .bak snapshot taken on the first save; the list keeps room for
+/// future backup schemes.
+fn backups_for(path: &Path) -> Vec<PathBuf> {
+    let mut bak_name = path
+        .file_name()
+        .map(|f| f.to_os_string())
+        .unwrap_or_default();
+    bak_name.push(".bak");
+    let bak = path.with_file_name(bak_name);
+    if bak.exists() {
+        vec![bak]
+    } else {
+        Vec::new()
+    }
+}
+
+/// "YYYY-MM-DD HH:MM:SS" of a file's modification time (menu labels).
+fn backup_time_str(bak: &Path) -> String {
+    match std::fs::metadata(bak).and_then(|m| m.modified()) {
+        Ok(st) => chrono::DateTime::<chrono::Utc>::from(st)
+            .with_timezone(&chrono::Local)
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string(),
+        Err(_) => String::new(),
+    }
+}
+
 // ---------------------------------------------------------------- GUI state
 
 #[derive(Clone)]
@@ -364,6 +392,14 @@ struct BatchDialog {
     /// frame; afterwards the control that actually holds egui focus drives
     /// the index, so mouse clicks move focus freely.
     focus_set: bool,
+}
+
+/// Right-click context menu over a program name in the app list: shows
+/// the backup files of that program's jump-list file.
+#[derive(Clone)]
+struct BackupMenu {
+    app_idx: usize,
+    pos: egui::Pos2,
 }
 
 /// What the status bar is currently showing. The kind and the raw
@@ -397,6 +433,8 @@ enum StatusKind {
     LnkPathsFixed,
     LnkNoMismatch,
     ModifyFailed,
+    BackupRestored,
+    RestoreFailed,
 }
 
 #[derive(Clone)]
@@ -1026,6 +1064,8 @@ impl StatusMsg {
             StatusKind::LnkPathsFixed => tr(t.lnk_paths_fixed, &args),
             StatusKind::LnkNoMismatch => t.lnk_no_mismatch.to_owned(),
             StatusKind::ModifyFailed => tr(t.modify_failed, &args),
+            StatusKind::BackupRestored => tr(t.backup_restored, &args),
+            StatusKind::RestoreFailed => tr(t.restore_failed, &args),
         };
         match &self.suffix {
             Some(s) => {
@@ -1070,6 +1110,8 @@ struct App {
     edit: Option<EditDialog>,
     /// Batch path-replacement dialog state; None when closed.
     batch: Option<BatchDialog>,
+    /// Right-click context menu over a program name in the app list.
+    backup_menu: Option<BackupMenu>,
     /// Dialog session counter: bumped each time a dialog opens so its text
     /// inputs get fresh egui widget state (cursor defaults to end of text
     /// instead of restoring a stale position from the previous session).
@@ -1114,6 +1156,7 @@ impl App {
             status: Some(StatusMsg::new(StatusKind::Scanning)),
             edit: None,
             batch: None,
+            backup_menu: None,
             dlg_seq: 0,
         resizing_col: None,
         last_win_rect: None,
@@ -1305,6 +1348,49 @@ impl App {
                 suffix: None,
             }),
             None => {}
+        }
+    }
+
+    /// Replace the program's jump list file with one of its
+    /// backups (the menu's confirmation already passed).
+    /// Reloads the editor when the restored file is the one open.
+    fn restore_backup(&mut self, app_idx: usize, bak: &Path) {
+        let Some(app) = self.apps.get(app_idx) else {
+            return;
+        };
+        let path = app.path.clone();
+        let display = app.display.clone();
+        if let Err(e) = std::fs::copy(bak, &path) {
+            self.status = Some(StatusMsg {
+                kind: StatusKind::RestoreFailed,
+                args: vec![e.to_string()],
+                suffix: None,
+            });
+            return;
+        }
+        let open_here = self.file.as_ref().map(|d| d.path == path).unwrap_or(false);
+        match load_file_doc(&path, display, &self.t) {
+            Ok(doc) => {
+                let n = doc.dest.entries.len();
+                if open_here {
+                    self.file = Some(doc);
+                    self.selected_item = None;
+                    self.dirty = false;
+                    self.item_checked.clear();
+                    self.sync_app_count();
+                }
+                self.schedule_validity_check();
+                self.status = Some(StatusMsg {
+                    kind: StatusKind::BackupRestored,
+                    args: vec![bak.display().to_string(), n.to_string()],
+                    suffix: None,
+                });
+            }
+            Err(e) => self.status = Some(StatusMsg {
+                kind: StatusKind::RestoreFailed,
+                args: vec![e],
+                suffix: None,
+            }),
         }
     }
 
@@ -2671,6 +2757,8 @@ impl eframe::App for App {
                 }
                 let f = self.filter.to_lowercase();
                 let mut to_select = None;
+                let mut menu_for: Option<(usize, egui::Pos2)> = None;
+                let mut row_clicked = false;
                 let cap = 500usize;
                 let mut shown = 0usize;
                 let mut unidentified_header_shown = false;
@@ -2705,13 +2793,17 @@ impl eframe::App for App {
                         } else {
                             format!("{}\n{}", t.identity_unknown, app.path.display())
                         };
-                        if ui
+                        let resp = ui
                             .selectable_label(selected, label)
-                            .on_hover_text(hover)
-                            .clicked()
-                            && !selected
-                        {
-                            to_select = Some(i);
+                            .on_hover_text(hover);
+                        if resp.clicked() {
+                            row_clicked = true;
+                            if !selected {
+                                to_select = Some(i);
+                            }
+                        }
+                        if resp.secondary_clicked() {
+                            menu_for = Some((i, resp.rect.center()));
                         }
                     }
                     if shown >= cap {
@@ -2721,7 +2813,70 @@ impl eframe::App for App {
                 if let Some(i) = to_select {
                     self.select_app(i);
                 }
+                if row_clicked {
+                    self.backup_menu = None;
+                }
+                if let Some((i, pos)) = menu_for {
+                    self.backup_menu = Some(BackupMenu { app_idx: i, pos });
+                }
             });
+
+        // 程序列表右键菜单：显示被右键程序的备份文件列表
+        if let Some(menu) = self.backup_menu.clone() {
+            let mut close_menu = false;
+            let mut restore: Option<(usize, PathBuf, String)> = None;
+            let app_name = self
+                .apps
+                .get(menu.app_idx)
+                .map(|a| a.display.clone())
+                .unwrap_or_default();
+            egui::Window::new(format!("{} — {}", t.backup_menu_title, app_name))
+                .anchor(egui::Align2::LEFT_TOP, [menu.pos.x, menu.pos.y])
+                .resizable(false)
+                .collapsible(false)
+                .show(ui.ctx(), |ui| {
+                    let baks = match self.apps.get(menu.app_idx) {
+                        Some(a) => backups_for(&a.path),
+                        None => Vec::new(),
+                    };
+                    if baks.is_empty() {
+                        ui.colored_label(egui::Color32::GRAY, t.no_backups);
+                    }
+                    for bak in baks {
+                        let time_str = backup_time_str(&bak);
+                        let btn_label = if time_str.is_empty() {
+                            bak
+                                .file_name()
+                                .map(|f| f.to_string_lossy().into_owned())
+                                .unwrap_or_default()
+                        } else {
+                            time_str.clone()
+                        };
+                        if ui.button(&btn_label).clicked() {
+                            close_menu = true;
+                            restore = Some((menu.app_idx, bak, time_str));
+                        }
+                    }
+                });
+            if close_menu {
+                self.backup_menu = None;
+            }
+            if let Some((idx, bak, time_str)) = restore {
+                let yes = rfd::MessageDialog::new()
+                    .set_level(rfd::MessageLevel::Warning)
+                    .set_title(t.dlg_restore_title)
+                    .set_description(tr(
+                        &t.dlg_restore_desc,
+                        &[&time_str, &bak.display().to_string()],
+                    ))
+                    .set_buttons(rfd::MessageButtons::YesNo)
+                    .show()
+                    == rfd::MessageDialogResult::Yes;
+                if yes {
+                    self.restore_backup(idx, &bak);
+                }
+            }
+        }
 
         // central panel
         egui::CentralPanel::default().show(ui, |ui| {

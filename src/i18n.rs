@@ -127,6 +127,13 @@ pub struct Strings {
     pub unidentified_header: &'static str,
     pub identity_unknown: &'static str,
     pub results_capped: &'static str,
+    // backup restore (app-list right-click menu)
+    pub backup_menu_title: &'static str,
+    pub no_backups: &'static str,
+    pub dlg_restore_title: &'static str,
+    pub dlg_restore_desc: &'static str,
+    pub backup_restored: &'static str,
+    pub restore_failed: &'static str,
 }
 
 impl Strings {
@@ -238,6 +245,12 @@ impl Strings {
                 unidentified_header: "—— 以下文件未能识别身份 ——",
                 identity_unknown: "身份未知",
                 results_capped: "…结果较多，只显示前 {} 条，请用筛选框缩小范围",
+                backup_menu_title: "备份",
+                no_backups: "无备份",
+                dlg_restore_title: "恢复备份",
+                dlg_restore_desc: "将此备份恢复为当前文件？\n\n备份时间：{}\n\n{}\n\n当前文件内容将被覆盖；恢复后 .bak 备份仍保留，可再次恢复。",
+                backup_restored: "已恢复备份：{}（{} 个条目）",
+                restore_failed: "恢复备份失败：{}",
             },
             Lang::En => Self {
                 app_title: "Jump List Editor (JumpListEdit)",
@@ -345,6 +358,12 @@ impl Strings {
                 unidentified_header: "—— files below could not be identified ——",
                 identity_unknown: "identity unknown",
                 results_capped: "…too many results, showing the first {} — use the filter to narrow down",
+                backup_menu_title: "Backups",
+                no_backups: "No backups",
+                dlg_restore_title: "Restore backup",
+                dlg_restore_desc: "Restore this backup as the current file?\n\nBackup time: {}\n\n{}\n\nThe current file content will be overwritten; the .bak backup is kept and can be restored again.",
+                backup_restored: "Restored backup: {} ({} entries)",
+                restore_failed: "Restore failed: {}",
             },
         }
     }
